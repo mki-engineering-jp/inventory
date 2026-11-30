@@ -153,7 +153,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.11.30c</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.11.30d</small></div>
   <div class="user"><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -1341,7 +1341,7 @@ function matchTakeForm(form) {
     row.newKey = null;
     if (!row.product) {
       var code = (uniq ? row.d.code : nfkc(row.label).replace(/\s+/g, ' ').trim()) + suf, key = normLabel(code);
-      if (!news[key]) news[key] = { code: code, name: uniq ? row.d.name : code.replace(DISPOSAL_SUFFIX, ''), category: row.page.category, unit: row.page.no <= 2 || dis ? '台' : '個', unit_price: row.price, _label: row.label, _disposal: dis, _page: row.page.no, note: (row.maker ? 'メーカー: ' + row.maker + '　' : '') + '棚卸資産の表（' + row.page.no + 'ページ）から登録' };
+      if (!news[key]) news[key] = { code: code, name: uniq ? row.d.name : code.replace(DISPOSAL_SUFFIX, ''), category: row.page.category, unit: row.page.no <= 2 || dis ? '台' : '個', unit_price: row.price, _label: row.label, _disposal: dis, _page: row.page.no, note: '棚卸資産の表（' + row.page.no + 'ページ）から登録' };
       row.newKey = key;
     }
   });
