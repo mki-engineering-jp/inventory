@@ -153,7 +153,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.11.30a</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.11.30c</small></div>
   <div class="user"><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -304,6 +304,27 @@
           <button id="take-export" class="btn">棚卸表をExcel出力</button>
           <button id="take-cancel" class="btn danger fix">この棚卸を中止</button>
         </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>棚卸資産の表（Excel）と連携</h2>
+      <div class="muted" style="margin-bottom:12px">経理用の「棚卸資産」の表（1ページ＝品名・メーカー名・数量・単価・金額の並び）をそのまま読み書きします。ファイルはこの端末のブラウザの中で処理し、送られるのは社内の在庫データベースだけです。</div>
+      <div style="border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px">
+        <div style="font-weight:700;margin-bottom:6px">① 表を読み取る（表 → 在庫ツール）</div>
+        <div class="muted" style="margin-bottom:8px">表にある品を製品マスタに登録します（登録済みのものはそのまま）。棚卸の進行中は、表の数量を「数えた数」として取り込むこともできます。在庫が変わるのは「確定」を押したときです。</div>
+        <input type="file" id="tf-file" accept=".xlsx,.xlsm,.xls" style="max-width:100%">
+        <label style="display:flex;align-items:center;gap:6px;margin-top:8px"><input type="checkbox" id="tf-qty"> 数量も「数えた数」として取り込む（進行中の棚卸があるときだけ）</label>
+        <div id="tf-log" class="import-log hidden" style="margin-top:8px"></div>
+        <div id="tf-map" class="hidden" style="margin-top:8px"></div>
+        <button id="tf-run" class="btn primary hidden" style="margin-top:8px">この内容で取り込む</button>
+      </div>
+      <div style="border:1px solid var(--line);border-radius:10px;padding:12px">
+        <div style="font-weight:700;margin-bottom:6px">② 表に書き出す（在庫ツール → 表）</div>
+        <div class="muted" style="margin-bottom:8px">表のファイル（前回のものでも可）を選ぶと、今の在庫数を「数量」欄に書き込んだファイルを作ります。書式・単価・ほかの欄はそのままです。棚卸を「確定」してから使ってください。</div>
+        <input type="file" id="tx-file" accept=".xlsx,.xlsm" style="max-width:100%">
+        <div id="tx-log" class="import-log hidden" style="margin-top:8px"></div>
+        <button id="tx-run" class="btn primary hidden" style="margin-top:8px">数量を書き込んだ表をダウンロード</button>
       </div>
     </div>
 
@@ -690,12 +711,25 @@ function enter(session) {
 }
 
 // ───────────────────────── データ読込 ─────────────────────────
+// 1回の読み込みは1000行までなので、1000行を超える表（製品・在庫・履歴）は続きを順に読む
+function fetchAll(make, max) {
+  var out = [], size = 1000;
+  function step(from) {
+    return make().range(from, from + size - 1).then(function(r) {
+      if (r.error) return r;
+      out = out.concat(r.data);
+      if (r.data.length < size || (max && out.length >= max)) return { data: out, error: null };
+      return step(from + size);
+    });
+  }
+  return step(0);
+}
 function loadAll() {
   return Promise.all([
-    sb.from('inv_products').select('*').order('code'),
+    fetchAll(function() { return sb.from('inv_products').select('*').order('code'); }),
     sb.from('inv_partners').select('*').order('name'),
-    sb.from('inv_stock').select('*').order('code'),
-    sb.from('inv_transactions').select('*').order('tx_date', { ascending: false }).order('id', { ascending: false }).limit(5000),
+    fetchAll(function() { return sb.from('inv_stock').select('*').order('code'); }),
+    fetchAll(function() { return sb.from('inv_transactions').select('*').order('tx_date', { ascending: false }).order('id', { ascending: false }); }, 5000),
     sb.from('inv_bom').select('*')
   ]).then(function(r) {
     var err = r.find(function(x) { return x.error; });
@@ -1004,7 +1038,8 @@ function loadTake() {
     if (r.error) { state.takeErr = r.error.message; state.takes = []; state.take = null; state.counts = []; renderTake(); return; }
     state.takeErr = ''; state.takes = r.data; state.take = r.data.find(function(x) { return x.status === 'open'; }) || null;
     if (!state.take) { state.counts = []; renderTake(); return; }
-    return sb.from('inv_stocktake_counts').select('*').eq('stocktake_id', state.take.id).order('id', { ascending: false }).then(function(c) {
+    var tid = state.take.id;
+    return fetchAll(function() { return sb.from('inv_stocktake_counts').select('*').eq('stocktake_id', tid).order('id', { ascending: false }); }).then(function(c) {
       if (c.error) { toast('棚卸の読み込みエラー: ' + c.error.message); state.counts = []; } else state.counts = c.data;
       renderTake();
     });
@@ -1243,6 +1278,279 @@ function applyTakeVoice(alts) {
   $('take-unknown').classList.add('hidden'); updateTakeInfo();
   showMsg('take-mic-msg', '「' + text + '」→ ' + (filled.length ? filled.join('、') + '　内容を確認して「数えた分を追加」を押してください。' : '製品や数を認識できませんでした。型番か品名と、数を話してください。'), filled.length ? 'ok' : 'err');
 }
+
+// ───────────────────────── 棚卸資産の表（Excel）連携 ─────────────────────────
+// 表の形：見出し行に「品名／メーカー名／数量／単価／金額」が横にページ分くり返し並ぶ。1ページ目・2ページ目…を列の並びで判定する
+var DISPOSAL_SUFFIX = '【廃棄】';
+function nfkc(s) { s = String(s == null ? '' : s); return s.normalize ? s.normalize('NFKC') : s; }
+function normLabel(s) { return nfkc(s).replace(/\s+/g, '').toLowerCase(); }
+function deriveCode(label) {
+  var t = nfkc(label).replace(/\s+/g, ' ').trim();
+  var m = t.match(/^([A-Za-z]{2,5}-[A-Za-z0-9]*\d[A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)/);
+  if (!m) return { code: t, name: t, derived: false };
+  var rest = t.slice(m[1].length).trim().replace(/^[(]\s*(.*?)\s*[)]$/, '$1').trim();
+  return { code: m[1], name: rest || m[1], derived: true };
+}
+function parseTakeForm(wb) {
+  var sn = wb.SheetNames.filter(function(n) { return /棚卸/.test(n); })[0] || wb.SheetNames[0], ws = wb.Sheets[sn];
+  if (!ws || !ws['!ref']) return { err: 'シートが空です。' };
+  var rg = XLSX.utils.decode_range(ws['!ref']);
+  var cellAt = function(r, c) { return ws[XLSX.utils.encode_cell({ r: r, c: c })]; };
+  var txt = function(r, c) { var x = cellAt(r, c); return x && x.v != null ? String(x.v) : ''; };
+  var hdr = -1, cols = [];
+  for (var r = rg.s.r; r <= Math.min(rg.e.r, rg.s.r + 14); r++) {
+    var cs = []; for (var c = rg.s.c; c <= rg.e.c; c++) { if (/品名$/.test(txt(r, c).replace(/\s/g, ''))) cs.push(c); }
+    if (cs.length > cols.length) { cols = cs; hdr = r; }
+  }
+  if (!cols.length) return { err: '「品名」「数量」の見出しが見つかりません。棚卸資産の表を選んでください。' };
+  var pages = [], rows = [];
+  cols.forEach(function(c, i) {
+    var pg = { no: i + 1, nameCol: c, qtyCol: -1, priceCol: -1, makerCol: -1, label: '', category: '', disposal: false };
+    for (var k = 1; k <= 7 && (i + 1 >= cols.length || c + k < cols[i + 1]); k++) {
+      var h = txt(hdr, c + k).replace(/\s/g, '');
+      if (pg.qtyCol < 0 && /数量/.test(h)) pg.qtyCol = c + k;
+      if (pg.priceCol < 0 && /単価/.test(h)) pg.priceCol = c + k;
+      if (pg.makerCol < 0 && /メーカー/.test(h)) pg.makerCol = c + k;
+    }
+    for (var up = hdr - 1; up >= rg.s.r && !pg.label; up--) { var l = txt(up, c).replace(/\s/g, ''); if (/在庫|廃棄/.test(l)) pg.label = nfkc(l); }
+    var cm = pg.label.match(/仕分区分[:：]?([^)）]+)/);
+    pg.disposal = /廃棄/.test(pg.label) && !cm;
+    pg.category = pg.disposal ? '廃棄' : (cm ? cm[1] : '');
+    pages.push(pg);
+    if (pg.qtyCol < 0) return;
+    for (var r2 = hdr + 1; r2 <= rg.e.r; r2++) {
+      var name = txt(r2, c).trim(); if (!name || /^合計$/.test(name.replace(/\s/g, ''))) continue;
+      var qc = cellAt(r2, pg.qtyCol), pc = pg.priceCol >= 0 ? cellAt(r2, pg.priceCol) : null;
+      rows.push({ page: pg, r: r2, label: name, maker: pg.makerCol >= 0 ? txt(r2, pg.makerCol).trim() : '', qty: qc && qc.v != null && qc.v !== '' ? qc.v : null, qtyNoValue: !!(qc && qc.f && qc.v == null),
+        price: pc && typeof pc.v === 'number' ? pc.v : null, qtyAddr: XLSX.utils.encode_cell({ r: r2, c: pg.qtyCol }) });
+    }
+  });
+  return { sheet: sn, pages: pages, rows: rows };
+}
+// 表の各行を製品に対応づける。対応がなければ新規登録の候補（code/name）を付ける
+function matchTakeForm(form) {
+  var byCode = {}, byFull = {};
+  state.products.forEach(function(p) { byCode[normLabel(p.code)] = p; if (p.name && p.name !== p.code) byFull[normLabel(p.code + p.name)] = p; });
+  var nsuf = normLabel(DISPOSAL_SUFFIX), seen = {};
+  form.rows.forEach(function(row) { row.d = deriveCode(row.label); if (row.d.derived) { var k = (row.page.disposal ? 'D|' : '') + normLabel(row.d.code); (seen[k] = seen[k] || {})[normLabel(row.label)] = 1; } });
+  var news = {};
+  form.rows.forEach(function(row) {
+    var dis = row.page.disposal, suf = dis ? DISPOSAL_SUFFIX : '', full = normLabel(row.label);
+    var uniq = row.d.derived && Object.keys(seen[(dis ? 'D|' : '') + normLabel(row.d.code)]).length === 1;
+    row.product = byCode[full + (dis ? nsuf : '')] || (!dis && byFull[full]) || (uniq && byCode[normLabel(row.d.code) + (dis ? nsuf : '')]) || null;
+    row.newKey = null;
+    if (!row.product) {
+      var code = (uniq ? row.d.code : nfkc(row.label).replace(/\s+/g, ' ').trim()) + suf, key = normLabel(code);
+      if (!news[key]) news[key] = { code: code, name: uniq ? row.d.name : code.replace(DISPOSAL_SUFFIX, ''), category: row.page.category, unit: row.page.no <= 2 || dis ? '台' : '個', unit_price: row.price, _label: row.label, _disposal: dis, _page: row.page.no, note: (row.maker ? 'メーカー: ' + row.maker + '　' : '') + '棚卸資産の表（' + row.page.no + 'ページ）から登録' };
+      row.newKey = key;
+    }
+  });
+  var used = {}; form.rows.forEach(function(r) { if (r.product) used[r.product.id] = 1; });
+  return Object.keys(news).map(function(k) { var n = news[k]; n._key = k; n._similar = similarProducts(n, used); return n; });
+}
+// 型番ちがいの見落とし防止：新しく登録しようとしている品に「似ている登録済み製品」を探す（表のどの行にも対応していない製品だけが対象）
+function simScore(n, p) {
+  var a = normLabel(n.code + ' ' + n.name), b = normLabel(p.code + ' ' + p.name), s = 0;
+  var ca = normLabel(n.code), cb = normLabel(p.code);
+  if (ca.length >= 5 && cb.length >= 5 && (ca.indexOf(cb) >= 0 || cb.indexOf(ca) >= 0)) s += 3;
+  var da = a.match(/\d{4,}/g) || [], db = b.match(/\d{4,}/g) || [];
+  if (da.some(function(x) { return db.indexOf(x) >= 0; })) s += 2;
+  var hit = false; (a.match(/[^\x00-\x7f]{4,}/g) || []).forEach(function(r) { for (var i = 0; i + 4 <= r.length; i++) { if (b.indexOf(r.substr(i, 4)) >= 0) hit = true; } });
+  if (hit) s += 2;
+  if (n.unit_price != null && p.unit_price != null && Number(n.unit_price) === Number(p.unit_price)) s += 1;
+  return s;
+}
+function similarProducts(n, used) {
+  if (n._disposal) return [];
+  return state.products.filter(function(p) { return p.active && !used[p.id] && p.code.indexOf(DISPOSAL_SUFFIX) < 0; }).map(function(p) { return { p: p, s: simScore(n, p) }; }).filter(function(x) { return x.s >= 3; }).sort(function(x, y) { return y.s - x.s; }).slice(0, 3).map(function(x) { return x.p; });
+}
+function cleanNew(n) { var o = {}; Object.keys(n).forEach(function(k) { if (k.charAt(0) !== '_') o[k] = n[k]; }); return o; }
+function renderFormMap(news) {
+  var sus = news.filter(function(n) { return n._similar.length; }), el = $('tf-map');
+  if (!sus.length) { el.innerHTML = ''; el.classList.add('hidden'); return 0; }
+  el.innerHTML = '<div class="msg err" style="display:block">型番ちがいの可能性がある品が ' + sus.length + ' 件あります。登録済みの製品と同じものか、1件ずつ選んでください（選ぶまで取り込めません）。</div><div class="tbl-wrap" style="max-height:40vh"><table><thead><tr><th>表の品名</th><th>どうするか</th></tr></thead><tbody>' +
+    sus.map(function(n) {
+      return '<tr><td style="white-space:normal"><strong>' + esc(n._label) + '</strong><div class="muted" style="font-size:11px">' + n._page + 'ページ' + (n.unit_price != null ? '　単価 ' + yen(n.unit_price) : '') + '</div></td><td><select data-fk="' + esc(n._key) + '" style="min-width:220px"><option value="">選んでください</option>' +
+        n._similar.map(function(p) { return '<option value="' + p.id + '">登録済みの「' + esc(p.code + (p.name !== p.code ? ' ' + p.name : '')) + '」（在庫 ' + stockOf(p.id) + '）と同じ → 型番を「' + esc(n.code) + '」に直す</option>'; }).join('') +
+        '<option value="new">別の品 → 新しく登録する</option></select></td></tr>';
+    }).join('') + '</tbody></table></div>';
+  el.classList.remove('hidden');
+  el.querySelectorAll('select').forEach(function(s) { s.addEventListener('change', updateFormRun); });
+  return sus.length;
+}
+function updateFormRun() {
+  if (!pendingForm) return; var okAll = true, dec = {};
+  $('tf-map').querySelectorAll('select').forEach(function(s) { if (!s.value) okAll = false; else dec[s.getAttribute('data-fk')] = s.value; });
+  pendingForm.decisions = dec; $('tf-run').disabled = !okAll; $('tf-run').textContent = okAll ? 'この内容で取り込む' : '上の確認をすべて選ぶと取り込めます';
+}
+function chunked(list, size, fn) { var i = 0, out = []; function step() { if (i >= list.length) return Promise.resolve(out); var part = list.slice(i, i + size); i += size; return fn(part).then(function(r) { if (r && r.error) throw r.error; if (r && r.data) out = out.concat(r.data); return step(); }); } return step(); }
+function qtyOk(v) { return typeof v === 'number' && isFinite(v) && v >= 0 && Math.floor(v) === v; }
+var pendingForm = null;
+function formLog(id, lines) { var el = $(id); el.textContent = lines.join('\n'); el.classList.remove('hidden'); }
+function previewTakeForm() {
+  var f = $('tf-file').files[0]; $('tf-run').classList.add('hidden'); pendingForm = null; $('tf-map').innerHTML = ''; $('tf-map').classList.add('hidden'); if (!f) { $('tf-log').classList.add('hidden'); return; }
+  readWorkbook(f).then(function(wb) {
+    var form = parseTakeForm(wb); if (form.err) { formLog('tf-log', [form.err]); return; }
+    var news = matchTakeForm(form), withQty = $('tf-qty').checked && !!state.take;
+    var matched = form.rows.filter(function(r) { return r.product; }).length;
+    var qrows = form.rows.filter(function(r) { return r.qty != null; }), bad = qrows.filter(function(r) { return !qtyOk(r.qty); }), noval = form.rows.filter(function(r) { return r.qtyNoValue; });
+    var kits = form.rows.filter(function(r) { return r.product && r.product.kind === 'kit'; });
+    var L = ['シート「' + form.sheet + '」：' + form.pages.length + ' ページ、品名のある行 ' + form.rows.length + ' 行'];
+    L.push('・登録済みの製品に対応：' + matched + ' 行');
+    L.push('・登録がなく、新しく製品マスタに登録する候補：' + news.length + ' 件');
+    if (news.length) L.push('　' + news.map(function(n) { return n.code; }).join('、'));
+    var dis = form.pages.filter(function(p) { return p.disposal; });
+    if (dis.length) L.push('・廃棄のページ（' + dis.map(function(p) { return p.no; }).join('、') + 'ページ）の品は、型番の末尾に「' + DISPOSAL_SUFFIX + '」を付けて通常の在庫と分けます');
+    if ($('tf-qty').checked && !state.take) L.push('※ 進行中の棚卸がないため、数量は取り込みません（先に「棚卸を開始」してください）。');
+    if (withQty) {
+      L.push('・数量を「数えた数」として取り込む：' + (qrows.length - bad.length) + ' 行（数量が空の行は数えていない扱い）');
+      if (bad.length) L.push('※ 数量が整数でないため取り込まない行：' + bad.slice(0, 8).map(function(r) { return r.label + '=' + r.qty; }).join('、') + (bad.length > 8 ? ' ほか' + (bad.length - 8) + '行' : ''));
+      if (noval.length) L.push('※ 数式の計算結果が保存されていない行があります（Excelで一度開いて保存し直してください）：' + noval.slice(0, 5).map(function(r) { return r.label; }).join('、'));
+      if (kits.length) L.push('※ セット品のため数量を取り込まない行：' + kits.map(function(r) { return r.label; }).join('、'));
+      var prev = state.counts.filter(function(c) { return /^棚卸表 /.test(c.place); }).length;
+      if (prev) L.push('※ この棚卸には、すでに表から取り込んだ入力が ' + prev + ' 件あります。取り込むと、その ' + prev + ' 件を今回の内容に置き換えます（手で入力した分は残ります）。');
+    }
+    if (!news.length && !withQty) L.push('新しく登録するものはありません。');
+    formLog('tf-log', L);
+    if (news.length || withQty) { pendingForm = { file: f, withQty: withQty, decisions: {} }; $('tf-run').classList.remove('hidden'); renderFormMap(news); updateFormRun(); }
+  }).catch(function(e) { formLog('tf-log', ['読み取れませんでした: ' + (e.message || e)]); });
+}
+$('tf-file').addEventListener('change', previewTakeForm);
+$('tf-qty').addEventListener('change', previewTakeForm);
+$('tf-run').addEventListener('click', function() {
+  if (!pendingForm) return;
+  var pf = pendingForm, done = [];
+  setBusy('tf-run', true, '取り込み中...');
+  // 直前に最新の状態を読み直してから、もう一度対応づける（プレビュー後にほかの人が登録していても二重にならないように）
+  loadAll().then(function() { return readWorkbook(pf.file); }).then(function(wb) {
+    var form = parseTakeForm(wb); if (form.err) throw new Error(form.err);
+    var news = matchTakeForm(form), links = [], adds = [];
+    news.forEach(function(n) {
+      var d = pf.decisions[n._key];
+      if (n._similar.length && !d) throw new Error('確認が必要な品が増えました（' + n._label + '）。もう一度ファイルを選び直してください。');
+      var p = d && d !== 'new' ? n._similar.filter(function(x) { return String(x.id) === d; })[0] : null;
+      if (p) links.push({ p: p, n: n }); else adds.push(cleanNew(n));
+    });
+    // 「登録済みと同じ」と選んだ品：登録済みの製品の型番を表の型番に直す（在庫・履歴はそのまま引き継がれる）
+    return chunked(links, 1, function(part) { var l = part[0]; var up = { code: l.n.code }; if (l.p.name === l.p.code) up.name = l.n.name; return sb.from('inv_products').update(up).eq('id', l.p.id); }).then(function() {
+      if (links.length) done.push('型番を直しました：' + links.map(function(l) { return l.p.code + ' → ' + l.n.code; }).join('、'));
+      return chunked(adds, 200, function(part) { return sb.from('inv_products').insert(part).select(); });
+    }).then(function(ins) {
+      done.push('製品マスタに ' + ins.length + ' 件登録しました。');
+      if (!pf.withQty) return null;
+      return loadAll().then(function() {
+        if (!state.take) throw new Error('進行中の棚卸がなくなりました。');
+        matchTakeForm(form);
+        var recs = form.rows.filter(function(r) { return r.product && r.product.kind !== 'kit' && qtyOk(r.qty); }).map(function(r) { return { stocktake_id: state.take.id, product_id: r.product.id, qty: r.qty, place: '棚卸表 ' + r.page.no + 'ページ' }; });
+        var oldIds = state.counts.filter(function(c) { return /^棚卸表 /.test(c.place); }).map(function(c) { return c.id; });
+        return chunked(oldIds, 200, function(part) { return sb.from('inv_stocktake_counts').delete().in('id', part); }).then(function() {
+          return chunked(recs, 200, function(part) { return sb.from('inv_stocktake_counts').insert(part); });
+        }).then(function() { done.push('数量を ' + recs.length + ' 行、「数えた数」として取り込みました' + (oldIds.length ? '（前回の取り込み ' + oldIds.length + ' 件は置き換え）' : '') + '。上の「棚卸の状況」で差を確認し、「確定」で在庫に反映してください。'); });
+      });
+    });
+  }).then(function() {
+    setBusy('tf-run', false, 'この内容で取り込む'); $('tf-run').classList.add('hidden'); pendingForm = null; $('tf-file').value = ''; $('tf-map').innerHTML = ''; $('tf-map').classList.add('hidden');
+    formLog('tf-log', done); toast('表を取り込みました'); return loadAll();
+  }).catch(function(e) {
+    setBusy('tf-run', false, 'この内容で取り込む');
+    formLog('tf-log', done.concat(['失敗しました: ' + (e.message || e), '途中まで登録された分は残っています。もう一度ファイルを選ぶと、続きから取り込めます。'])); loadAll();
+  });
+});
+// ② 表に書き出す：xlsx（zip）の中のシートXMLの数量セルだけを書き換える。書式・数式・ほかのセルには触れない
+var JSZIP_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+function loadScript(url) { return new Promise(function(res, rej) { if (window.JSZip) return res(); var s = document.createElement('script'); s.src = url; s.onload = function() { res(); }; s.onerror = function() { rej(new Error('書き出し用の部品を読み込めませんでした（ネット接続を確認してください）')); }; document.head.appendChild(s); }); }
+function colNum(ref) { var m = ref.match(/^[A-Z]+/)[0], n = 0; for (var i = 0; i < m.length; i++) n = n * 26 + (m.charCodeAt(i) - 64); return n; }
+var XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+function fillSheetXml(xml, edits, qtyCols) {
+  var doc = new DOMParser().parseFromString(xml, 'application/xml');
+  if (doc.getElementsByTagName('parsererror').length) throw new Error('表の中身を解釈できませんでした。');
+  var ns = doc.documentElement.namespaceURI, rows = {}, rl = doc.getElementsByTagNameNS(ns, 'row');
+  for (var i = 0; i < rl.length; i++) rows[rl[i].getAttribute('r')] = rl[i];
+  var n = 0;
+  Object.keys(edits).forEach(function(addr) {
+    var rn = addr.match(/\d+$/)[0], row = rows[rn]; if (!row) return;
+    var cells = row.getElementsByTagNameNS(ns, 'c'), cell = null, before = null, cn = colNum(addr);
+    for (var j = 0; j < cells.length; j++) { var ref = cells[j].getAttribute('r'); if (ref === addr) { cell = cells[j]; break; } if (colNum(ref) > cn) { before = cells[j]; break; } }
+    if (!cell) { cell = doc.createElementNS(ns, 'c'); cell.setAttribute('r', addr); row.insertBefore(cell, before); }
+    while (cell.firstChild) cell.removeChild(cell.firstChild);
+    cell.removeAttribute('t');
+    var v = doc.createElementNS(ns, 'v'); v.textContent = String(edits[addr]); cell.appendChild(v); n++;
+  });
+  // 金額・合計などの数式セルは、保存されている古い計算結果を消しておく（どの表計算ソフトで開いても計算し直されるように）。数量の列は触らない
+  var fs = doc.getElementsByTagNameNS(ns, 'f');
+  for (var k = 0; k < fs.length; k++) {
+    var pc = fs[k].parentNode; if (qtyCols && qtyCols[colNum(pc.getAttribute('r'))]) continue;
+    var vs = pc.getElementsByTagNameNS(ns, 'v'); while (vs.length) pc.removeChild(vs[0]);
+    if (pc.getAttribute('t') !== 'str') pc.removeAttribute('t');
+  }
+  return { xml: XML_HEAD + new XMLSerializer().serializeToString(doc).replace(/^<\?xml[^>]*\?>\s*/, ''), n: n };
+}
+function fillTakeFormFile(buf, sheetName, edits, qtyCols) {
+  return JSZip.loadAsync(buf).then(function(zip) {
+    var get = function(p) { var f = zip.file(p); if (!f) throw new Error('表のファイル形式が想定と違います（' + p + ' がありません）。'); return f.async('string'); };
+    return Promise.all([get('xl/workbook.xml'), get('xl/_rels/workbook.xml.rels'), get('[Content_Types].xml')]).then(function(x) {
+      var wbDoc = new DOMParser().parseFromString(x[0], 'application/xml'), relDoc = new DOMParser().parseFromString(x[1], 'application/xml');
+      var wns = wbDoc.documentElement.namespaceURI, rid = null, sheets = wbDoc.getElementsByTagNameNS(wns, 'sheet');
+      for (var i = 0; i < sheets.length; i++) { if (sheets[i].getAttribute('name') === sheetName) rid = sheets[i].getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') || sheets[i].getAttribute('r:id'); }
+      var rels = relDoc.getElementsByTagName('Relationship'), target = null, calcRel = null;
+      for (var j = 0; j < rels.length; j++) { if (rels[j].getAttribute('Id') === rid) target = rels[j].getAttribute('Target'); if (/calcChain/.test(rels[j].getAttribute('Type'))) calcRel = rels[j]; }
+      if (!target) throw new Error('シート「' + sheetName + '」が見つかりません。');
+      var path = target.charAt(0) === '/' ? target.slice(1) : 'xl/' + target;
+      return get(path).then(function(sx) {
+        var res = fillSheetXml(sx, edits, qtyCols); zip.file(path, res.xml, { createFolders: false });
+        // 数式の計算結果は開いたときに計算し直させる。古い計算順の一覧（calcChain）は外す
+        var cp = wbDoc.getElementsByTagNameNS(wns, 'calcPr')[0];
+        if (!cp) { cp = wbDoc.createElementNS(wns, 'calcPr'); var after = ['oleSize', 'customWorkbookViews', 'pivotCaches', 'smartTagPr', 'smartTagTypes', 'webPublishing', 'fileRecoveryPr', 'webPublishObjects', 'extLst'], ref = null, ch = wbDoc.documentElement.childNodes; for (var k = 0; k < ch.length; k++) { if (after.indexOf(ch[k].localName) >= 0) { ref = ch[k]; break; } } wbDoc.documentElement.insertBefore(cp, ref); }
+        cp.setAttribute('fullCalcOnLoad', '1');
+        zip.file('xl/workbook.xml', XML_HEAD + new XMLSerializer().serializeToString(wbDoc).replace(/^<\?xml[^>]*\?>\s*/, ''), { createFolders: false });
+        if (calcRel) {
+          calcRel.parentNode.removeChild(calcRel); zip.remove('xl/calcChain.xml');
+          zip.file('xl/_rels/workbook.xml.rels', XML_HEAD + new XMLSerializer().serializeToString(relDoc).replace(/^<\?xml[^>]*\?>\s*/, ''), { createFolders: false });
+          zip.file('[Content_Types].xml', x[2].replace(/<Override[^>]*calcChain[^>]*\/>/, ''), { createFolders: false });
+        }
+        return zip.generateAsync({ type: 'blob', compression: 'DEFLATE', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }).then(function(blob) { return { blob: blob, n: res.n }; });
+      });
+    });
+  });
+}
+function planTakeFormOut(form) {
+  matchTakeForm(form);
+  var edits = {}, used = {}, un = [], dup = [], neg = [];
+  form.rows.forEach(function(r) {
+    if (!r.product) { un.push(r.label); return; }
+    if (used[r.product.id]) { dup.push(r.label + '（' + r.page.no + 'ページ）'); return; }
+    used[r.product.id] = 1; var s = stockOf(r.product.id); edits[r.qtyAddr] = s; if (s < 0) neg.push(r.product.code + '=' + s);
+  });
+  var missing = state.stock.filter(function(s) { return s.kind !== 'kit' && s.stock !== 0 && !used[s.id]; });
+  return { edits: edits, un: un, dup: dup, neg: neg, missing: missing };
+}
+var pendingOut = null;
+$('tx-file').addEventListener('change', function() {
+  var f = $('tx-file').files[0]; $('tx-run').classList.add('hidden'); pendingOut = null; if (!f) { $('tx-log').classList.add('hidden'); return; }
+  if (!/\.xls[xm]$/i.test(f.name)) { formLog('tx-log', ['.xlsx 形式のファイルを選んでください（古い .xls は、Excelで .xlsx に保存し直してください）。']); return; }
+  loadAll().then(function() { return readWorkbook(f); }).then(function(wb) {
+    var form = parseTakeForm(wb); if (form.err) { formLog('tx-log', [form.err]); return; }
+    var pl = planTakeFormOut(form), n = Object.keys(pl.edits).length;
+    var L = ['シート「' + form.sheet + '」：' + form.pages.length + ' ページ、品名のある行 ' + form.rows.length + ' 行', '・今の在庫数を書き込む：' + n + ' 行'];
+    if (state.take) L.push('※ 棚卸が進行中です。書き込まれるのは「確定」済みの在庫数です。数えた数を反映するには、先に確定してください。');
+    if (pl.un.length) L.push('※ 在庫ツールに登録がなく、数量をそのまま残す行：' + pl.un.length + ' 行（型番ちがいの可能性があります。①の「表を読み取る」で確認できます）\n　' + pl.un.join('、'));
+    if (pl.dup.length) L.push('※ 同じ品が表に2回以上あるため、2回目以降はそのまま残す行：' + pl.dup.slice(0, 6).join('、'));
+    if (pl.neg.length) L.push('※ 在庫がマイナスの製品があります：' + pl.neg.join('、'));
+    if (pl.missing.length) L.push('※ 在庫があるのに表に行がない製品：' + pl.missing.length + ' 件（' + pl.missing.map(function(s) { return s.code + '=' + s.stock; }).join('、') + '）。表に行を足すか、型番ちがいでないか確認してください。');
+    formLog('tx-log', L);
+    if (n) { var qc = {}; form.pages.forEach(function(p) { if (p.qtyCol >= 0) qc[p.qtyCol + 1] = 1; }); pendingOut = { file: f, sheet: form.sheet, edits: pl.edits, qtyCols: qc }; $('tx-run').classList.remove('hidden'); }
+  }).catch(function(e) { formLog('tx-log', ['読み取れませんでした: ' + (e.message || e)]); });
+});
+$('tx-run').addEventListener('click', function() {
+  if (!pendingOut) return; var po = pendingOut;
+  setBusy('tx-run', true, '作成中...');
+  loadScript(JSZIP_URL).then(function() { return po.file.arrayBuffer(); }).then(function(buf) { return fillTakeFormFile(buf, po.sheet, po.edits, po.qtyCols); }).then(function(res) {
+    setBusy('tx-run', false, '数量を書き込んだ表をダウンロード');
+    var a = document.createElement('a'), name = po.file.name.replace(/\.xls[xm]$/i, '') + '_在庫反映_' + todayStr().replace(/-/g, '') + '.xlsx';
+    a.href = URL.createObjectURL(res.blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(function() { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+    $('tx-log').textContent += '\n→ ' + res.n + ' 行の数量を書き込み、「' + name + '」を保存しました。金額と合計はExcelで開いたときに計算し直されます。'; toast('表を作成しました');
+  }).catch(function(e) { setBusy('tx-run', false, '数量を書き込んだ表をダウンロード'); $('tx-log').textContent += '\n失敗しました: ' + (e.message || e); });
+});
 
 // スマホ表示用：PCでは列として出す項目（品名・取引先・伝票・シリアル・備考・登録者）を型番の下にまとめる
 function subSm(parts) {
