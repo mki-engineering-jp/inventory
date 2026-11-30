@@ -153,7 +153,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.11.30d</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.11.30e</small></div>
   <div class="user"><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -312,7 +312,7 @@
       <div class="muted" style="margin-bottom:12px">経理用の「棚卸資産」の表（1ページ＝品名・メーカー名・数量・単価・金額の並び）をそのまま読み書きします。ファイルはこの端末のブラウザの中で処理し、送られるのは社内の在庫データベースだけです。</div>
       <div style="border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px">
         <div style="font-weight:700;margin-bottom:6px">① 表を読み取る（表 → 在庫ツール）</div>
-        <div class="muted" style="margin-bottom:8px">表にある品を製品マスタに登録します（登録済みのものはそのまま）。棚卸の進行中は、表の数量を「数えた数」として取り込むこともできます。在庫が変わるのは「確定」を押したときです。</div>
+        <div class="muted" style="margin-bottom:8px">表にある品を製品マスタに登録します（登録済みのものはそのまま）。メーカー名は製品の備考に入れ、取引先（入庫元）にも登録します。棚卸の進行中は、表の数量を「数えた数」として取り込むこともできます。在庫が変わるのは「確定」を押したときです。</div>
         <input type="file" id="tf-file" accept=".xlsx,.xlsm,.xls" style="max-width:100%">
         <label style="display:flex;align-items:center;gap:6px;margin-top:8px"><input type="checkbox" id="tf-qty"> 数量も「数えた数」として取り込む（進行中の棚卸があるときだけ）</label>
         <div id="tf-log" class="import-log hidden" style="margin-top:8px"></div>
@@ -1341,7 +1341,7 @@ function matchTakeForm(form) {
     row.newKey = null;
     if (!row.product) {
       var code = (uniq ? row.d.code : nfkc(row.label).replace(/\s+/g, ' ').trim()) + suf, key = normLabel(code);
-      if (!news[key]) news[key] = { code: code, name: uniq ? row.d.name : code.replace(DISPOSAL_SUFFIX, ''), category: row.page.category, unit: row.page.no <= 2 || dis ? '台' : '個', unit_price: row.price, _label: row.label, _disposal: dis, _page: row.page.no, note: '棚卸資産の表（' + row.page.no + 'ページ）から登録' };
+      if (!news[key]) news[key] = { code: code, name: uniq ? row.d.name : code.replace(DISPOSAL_SUFFIX, ''), category: row.page.category, unit: row.page.no <= 2 || dis ? '台' : '個', unit_price: row.price, _label: row.label, _disposal: dis, _page: row.page.no, note: (validMaker(row.maker) ? 'メーカー: ' + validMaker(row.maker) + '　' : '') + '棚卸資産の表（' + row.page.no + 'ページ）から登録' };
       row.newKey = key;
     }
   });
@@ -1383,6 +1383,21 @@ function updateFormRun() {
   $('tf-map').querySelectorAll('select').forEach(function(s) { if (!s.value) okAll = false; else dec[s.getAttribute('data-fk')] = s.value; });
   pendingForm.decisions = dec; $('tf-run').disabled = !okAll; $('tf-run').textContent = okAll ? 'この内容で取り込む' : '上の確認をすべて選ぶと取り込めます';
 }
+// メーカー名：表の「メーカー名」欄。「完成在庫」はメーカーではないので除く
+function validMaker(m) { m = nfkc(m).replace(/\s+/g, ' ').trim(); return m && !/^完成品?在庫$/.test(m) ? m : ''; }
+// 取引先に未登録のメーカーと、備考にメーカー名が入っていない製品を洗い出す（matchTakeForm の後に呼ぶ）
+function planMakers(form) {
+  var have = {}; state.partners.forEach(function(p) { have[normPartner(nfkc(p.name))] = 1; });
+  var partners = [], seenP = {}, ups = {}, groups = {};
+  form.rows.forEach(function(r) {
+    var m = validMaker(r.maker); if (!m) return;
+    var k = normPartner(m); if (k && !have[k] && !seenP[k]) { seenP[k] = 1; partners.push({ name: m, kind: 'supplier', note: '棚卸資産の表のメーカー名から登録' }); }
+    var p = r.product; if (!p || ups[p.id] || String(p.note || '').indexOf('メーカー:') >= 0) return;
+    ups[p.id] = 1; var note = 'メーカー: ' + m + (p.note ? '　' + p.note : ''); (groups[note] = groups[note] || []).push(p.id);
+  });
+  var gl = []; Object.keys(groups).forEach(function(note) { for (var i = 0; i < groups[note].length; i += 200) gl.push({ note: note, ids: groups[note].slice(i, i + 200) }); });
+  return { partners: partners, groups: gl, nProducts: Object.keys(ups).length };
+}
 function chunked(list, size, fn) { var i = 0, out = []; function step() { if (i >= list.length) return Promise.resolve(out); var part = list.slice(i, i + size); i += size; return fn(part).then(function(r) { if (r && r.error) throw r.error; if (r && r.data) out = out.concat(r.data); return step(); }); } return step(); }
 function qtyOk(v) { return typeof v === 'number' && isFinite(v) && v >= 0 && Math.floor(v) === v; }
 var pendingForm = null;
@@ -1410,9 +1425,13 @@ function previewTakeForm() {
       var prev = state.counts.filter(function(c) { return /^棚卸表 /.test(c.place); }).length;
       if (prev) L.push('※ この棚卸には、すでに表から取り込んだ入力が ' + prev + ' 件あります。取り込むと、その ' + prev + ' 件を今回の内容に置き換えます（手で入力した分は残ります）。');
     }
-    if (!news.length && !withQty) L.push('新しく登録するものはありません。');
+    var mk = planMakers(form);
+    if (mk.partners.length) L.push('・メーカーを取引先（入庫元）に登録：' + mk.partners.length + ' 社\n　' + mk.partners.map(function(p) { return p.name; }).join('、'));
+    if (mk.nProducts) L.push('・登録済みの製品の備考にメーカー名を入れる：' + mk.nProducts + ' 件');
+    var any = news.length || withQty || mk.partners.length || mk.nProducts;
+    if (!any) L.push('新しく登録するものはありません。');
     formLog('tf-log', L);
-    if (news.length || withQty) { pendingForm = { file: f, withQty: withQty, decisions: {} }; $('tf-run').classList.remove('hidden'); renderFormMap(news); updateFormRun(); }
+    if (any) { pendingForm = { file: f, withQty: withQty, decisions: {} }; $('tf-run').classList.remove('hidden'); renderFormMap(news); updateFormRun(); }
   }).catch(function(e) { formLog('tf-log', ['読み取れませんでした: ' + (e.message || e)]); });
 }
 $('tf-file').addEventListener('change', previewTakeForm);
@@ -1437,6 +1456,16 @@ $('tf-run').addEventListener('click', function() {
       return chunked(adds, 200, function(part) { return sb.from('inv_products').insert(part).select(); });
     }).then(function(ins) {
       done.push('製品マスタに ' + ins.length + ' 件登録しました。');
+      return loadAll();
+    }).then(function() {
+      matchTakeForm(form); var mk = planMakers(form);
+      return chunked(mk.partners, 200, function(part) { return sb.from('inv_partners').insert(part); }).then(function() {
+        return chunked(mk.groups, 1, function(part) { return sb.from('inv_products').update({ note: part[0].note }).in('id', part[0].ids); });
+      }).then(function() {
+        if (mk.partners.length) done.push('メーカー ' + mk.partners.length + ' 社を取引先（入庫元）に登録しました。');
+        if (mk.nProducts) done.push('製品 ' + mk.nProducts + ' 件の備考にメーカー名を入れました。');
+      });
+    }).then(function() {
       if (!pf.withQty) return null;
       return loadAll().then(function() {
         if (!state.take) throw new Error('進行中の棚卸がなくなりました。');
