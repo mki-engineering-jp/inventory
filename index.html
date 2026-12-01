@@ -115,6 +115,14 @@
 
   /* modal */
   body.no-price .price-only { display: none !important; }
+  .sg-wrap { position: relative; }
+  .sg { position: absolute; left: 0; right: 0; top: 100%; z-index: 40; margin-top: 4px; background: #fff; border: 1px solid var(--line); border-radius: 10px; max-height: 46vh; overflow-y: auto; box-shadow: 0 8px 24px rgba(0,0,0,.18); -webkit-overflow-scrolling: touch; }
+  .sg .it { padding: 10px 12px; border-bottom: 1px solid var(--line); cursor: pointer; line-height: 1.3; }
+  .sg .it:last-child { border-bottom: 0; }
+  .sg .it:active, .sg .it.on { background: #eaf2fb; }
+  .sg .it .c { font-weight: 700; }
+  .sg .it .n { color: var(--muted, #667); font-size: 12px; }
+  .sg .more { padding: 8px 12px; font-size: 12px; color: var(--muted, #667); }
   body.fs-l .view, body.fs-l .modal, body.fs-l .toast { zoom: 1.15; }
   body.fs-xl .view, body.fs-xl .modal, body.fs-xl .toast { zoom: 1.3; }
   #font-size { width: auto; flex: 0 0 auto; min-height: 0; padding: 4px 6px; font-size: 12px; border-radius: 8px; color: #1b2430; background: #fff; border: 0; margin-right: 8px; }
@@ -160,7 +168,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01n</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01o</small></div>
   <div class="user"><select id="font-size" title="文字の大きさ"><option value="">文字：標準</option><option value="l">文字：大</option><option value="xl">文字：特大</option></select><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -722,6 +730,10 @@ sb.auth.onAuthStateChange(function(ev) { if (ev === 'SIGNED_OUT' && state.user) 
 function applyFontSize(v) { document.body.classList.toggle('fs-l', v === 'l'); document.body.classList.toggle('fs-xl', v === 'xl'); $('font-size').value = v || ''; }
 (function() { var v = ''; try { v = localStorage.getItem('inv_font_size') || ''; } catch (e) {} applyFontSize(v); })();
 $('font-size').addEventListener('change', function() { applyFontSize(this.value); try { localStorage.setItem('inv_font_size', this.value); } catch (e) {} });
+attachSuggest('e-product', function() { return state.products.filter(function(p) { return p.active && !isHeadProduct(p); }); });
+$('e-product')._afterPick = function() { $('e-qty').focus(); $('e-qty').select(); };
+attachSuggest('take-product', function() { return takeTargets(); });
+$('take-product')._afterPick = function() { $('take-qty').focus(); };
 $('logout-btn').addEventListener('click', function() { sb.auth.signOut().then(function() { location.reload(); }); });
 
 function enter(session) {
@@ -789,6 +801,37 @@ function fillCatSelect(cur) {
   var names = (state.catNames || []).slice(); if (cur && names.indexOf(cur) < 0) names.push(cur);
   sel.innerHTML = '<option value="">（未設定）</option>' + names.map(function(c) { return '<option value="' + esc(c) + '"' + (c === cur ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '<option value="__new">＋ 新しいカテゴリを入力</option>';
   sel.value = cur; $('p-cat').value = cur; $('p-cat').classList.add('hidden');
+}
+function sgKey(s) { s = String(s == null ? '' : s); if (s.normalize) s = s.normalize('NFKC'); return s.toLowerCase().replace(/[\s\-‐－ー_／\/]/g, ''); }
+// 入力欄の下に、打った文字で絞り込んだ製品の候補を出す。getList は候補にする製品の配列を返す関数
+function attachSuggest(inputId, getList) {
+  var inp = $(inputId); if (!inp) return; inp.removeAttribute('list'); inp.setAttribute('autocomplete', 'off');
+  var wrap = inp.parentNode; wrap.classList.add('sg-wrap');
+  var box = document.createElement('div'); box.className = 'sg hidden'; box.id = inputId + '-sg';
+  inp.parentNode.insertBefore(box, inp.nextSibling);
+  var MAX = 30, shown = [], hideT = null;
+  function close() { box.classList.add('hidden'); shown = []; }
+  function pick(p) { inp.value = plabel(p); close(); inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true })); close(); if (inp._afterPick) inp._afterPick(p); }
+  function render() {
+    var k = sgKey(inp.value); if (!k) { close(); return; }
+    var hits = [];
+    getList().forEach(function(p) {
+      var ck = sgKey(p.code), i = ck.indexOf(k), j = i >= 0 ? -1 : sgKey(p.name + ' ' + (p.yomi || '')).indexOf(k);
+      if (i < 0 && j < 0) return;
+      hits.push({ p: p, s: i === 0 ? 0 : i > 0 ? 1 : 2, i: i >= 0 ? i : j });
+    });
+    hits.sort(function(a, b) { return a.s - b.s || a.i - b.i || (a.p.code < b.p.code ? -1 : 1); });
+    if (hits.length === 1 && sgKey(plabel(hits[0].p)) === k) { close(); return; } // もう選び終わっている
+    shown = hits.slice(0, MAX).map(function(h) { return h.p; });
+    box.innerHTML = shown.length ? shown.map(function(p, n) { return '<div class="it" data-n="' + n + '"><div class="c">' + esc(p.code) + '</div>' + (p.name && p.name !== p.code ? '<div class="n">' + esc(p.name) + '</div>' : '') + '</div>'; }).join('') + (hits.length > MAX ? '<div class="more">ほか ' + (hits.length - MAX) + ' 件。もう少し打つと絞り込めます。</div>' : '') : '<div class="more">当てはまる製品がありません。</div>';
+    box.classList.remove('hidden'); box.scrollTop = 0;
+  }
+  inp.addEventListener('input', function(e) { if (e.isTrusted === false && box.classList.contains('hidden')) return; render(); });
+  inp.addEventListener('focus', function() { if (inp.value && !resolveProduct(inp.value)) render(); });
+  inp.addEventListener('blur', function() { clearTimeout(hideT); hideT = setTimeout(close, 200); });
+  inp.addEventListener('keydown', function(e) { if (e.key === 'Escape') close(); else if (e.key === 'Enter' && shown.length && !box.classList.contains('hidden')) { e.preventDefault(); pick(shown[0]); } });
+  // 候補を押したとき、入力欄からフォーカスが外れて候補が消える前に選ぶ
+  box.addEventListener('pointerdown', function(e) { var it = e.target.closest ? e.target.closest('.it') : null; if (!it) return; e.preventDefault(); clearTimeout(hideT); pick(shown[+it.getAttribute('data-n')]); });
 }
 function loadAll() {
   return Promise.all([
