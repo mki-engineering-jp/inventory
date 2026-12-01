@@ -169,7 +169,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01s</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01t</small></div>
   <div class="user"><select id="font-size" title="文字の大きさ"><option value="">文字：標準</option><option value="l">文字：大</option><option value="xl">文字：特大</option></select><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -1584,14 +1584,16 @@ function isHeadProduct(p) { return !!p && String(p.note || '').indexOf(HEAD_TAG)
 function matchTakeForm(form) {
   var byCode = {}, byFull = {};
   state.products.forEach(function(p) { byCode[normLabel(p.code)] = p; if (p.name && p.name !== p.code) byFull[normLabel(p.code + p.name)] = p; });
-  var nsuf = normLabel(DISPOSAL_SUFFIX), seen = {}; form.skipped = []; form.renames = [];
+  var nsuf = normLabel(DISPOSAL_SUFFIX), seen = {}; form.skipped = []; form.renames = []; form.heads = [];
   // ① 見出しの行を見つけ、その下の行に「どの見出しの下か」を持たせる（ページが変わっても、同じ仕分区分なら前のページの見出しを引き継ぐ）
   var curHead = '', lastPage = null;
   form.rows.forEach(function(row) {
     var dis = row.page.disposal, full = normLabel(row.label);
     if (row.page !== lastPage) { if (!(lastPage && lastPage.category === row.page.category)) curHead = ''; lastPage = row.page; }
     var reg = byCode[full + (dis ? nsuf : '')] || (!dis && byFull[full]) || null;
-    row.isHead = row.blank && (!reg || isHeadProduct(reg));
+    // 数量・単価・メーカー名がすべて空の行は、部品のページでは見出し（機種名・区分名）。同じ型番の完成品が登録されていても見出しとして扱う（例：部品ページの「SSE-002」は SSE-002 用部品の見出し）。
+    // 完成品のページでは、登録済みなら在庫がないだけの製品として扱う
+    row.isHead = row.blank && (!reg || isHeadProduct(reg) || !/完成品/.test(row.page.category || ''));
     row.plain = nfkc(row.label).replace(/\s+/g, ' ').trim();
     if (row.isHead) { curHead = row.plain; row.head = ''; } else row.head = curHead;
   });
@@ -1609,8 +1611,10 @@ function matchTakeForm(form) {
   form.rows.forEach(function(row) {
     var dis = row.page.disposal, suf = dis ? DISPOSAL_SUFFIX : '', full = normLabel(row.ctx);
     var uniq = row.d.derived && Object.keys(seen[(dis ? 'D|' : '') + normLabel(row.d.code)]).length === 1;
-    row.product = byCode[full + (dis ? nsuf : '')] || (!dis && byFull[full]) || (uniq && byCode[normLabel(row.d.code) + (dis ? nsuf : '')]) || null;
     row.newKey = null;
+    if (row.isHead && /完成品/.test(row.page.category || '')) { row.product = null; form.skipped.push(row.label + '（' + row.page.no + 'ページ）'); return; }
+    if (row.isHead) { row.product = null; form.heads.push(row.label + '（' + row.page.no + 'ページ）'); return; } // 見出しは製品に対応づけない
+    row.product = byCode[full + (dis ? nsuf : '')] || (!dis && byFull[full]) || (uniq && byCode[normLabel(row.d.code) + (dis ? nsuf : '')]) || null;
     if (!row.product && row.split) {
       // これまで1つにまとまっていた製品（部品名だけの型番）があれば、最初に出てきた行がそれを引き継ぎ、型番を「見出し／部品名」に直す
       var pk = (dis ? 'D|' : '') + normLabel(row.plain), old = byCode[normLabel(row.plain) + (dis ? nsuf : '')];
@@ -1642,7 +1646,7 @@ function simScore(n, p) {
 }
 function similarProducts(n, used) {
   if (n._disposal) return [];
-  return state.products.filter(function(p) { return p.active && !used[p.id] && p.code.indexOf(DISPOSAL_SUFFIX) < 0; }).map(function(p) { return { p: p, s: simScore(n, p) }; }).filter(function(x) { return x.s >= 3; }).sort(function(x, y) { return y.s - x.s; }).slice(0, 3).map(function(x) { return x.p; });
+  return state.products.filter(function(p) { return p.active && !used[p.id] && !isHeadProduct(p) && p.code.indexOf(DISPOSAL_SUFFIX) < 0; }).map(function(p) { return { p: p, s: simScore(n, p) }; }).filter(function(x) { return x.s >= 3; }).sort(function(x, y) { return y.s - x.s; }).slice(0, 3).map(function(x) { return x.p; });
 }
 function cleanNew(n) { var o = {}; Object.keys(n).forEach(function(k) { if (k.charAt(0) !== '_') o[k] = n[k]; }); return o; }
 function renderFormMap(news) {
@@ -1715,7 +1719,8 @@ function previewTakeForm() {
     if (mk.partners.length) L.push('・メーカーを取引先（入庫元）に登録：' + mk.partners.length + ' 社\n　' + mk.partners.map(function(p) { return p.name; }).join('、'));
     if (mk.nProducts) L.push('・登録済みの製品の備考にメーカー名を入れる：' + mk.nProducts + ' 件');
     if (mk.nPrices) L.push('・単価が空の登録済み製品に、表の単価を入れる：' + mk.nPrices + ' 件');
-    if (form.skipped.length) L.push('・登録がなく、数量・単価・メーカー名もすべて空のため、自動では登録しない行：' + form.skipped.length + ' 行（区分の見出しでなく製品なら、「製品」タブで同じ名前で登録してください）\n　' + form.skipped.join('、'));
+    if (form.heads.length) L.push('・見出しとして扱う行（部品のページで、数量・単価・メーカー名がすべて空の行。製品にはしません）：' + form.heads.length + ' 行\n　' + form.heads.join('、'));
+    if (form.skipped.length) L.push('・完成品のページで、登録がなく数量・単価・メーカー名もすべて空のため、自動では登録しない行：' + form.skipped.length + ' 行（製品なら、「製品」タブで同じ名前で登録してください）\n　' + form.skipped.join('、'));
     var any = news.length || form.renames.length || withQty || asPrev || mk.partners.length || mk.nProducts || mk.nPrices;
     if (!any) L.push('新しく登録するものはありません。');
     formLog('tf-log', L);
