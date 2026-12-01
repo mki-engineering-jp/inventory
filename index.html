@@ -153,7 +153,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.11.30e</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01a</small></div>
   <div class="user"><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -312,7 +312,7 @@
       <div class="muted" style="margin-bottom:12px">経理用の「棚卸資産」の表（1ページ＝品名・メーカー名・数量・単価・金額の並び）をそのまま読み書きします。ファイルはこの端末のブラウザの中で処理し、送られるのは社内の在庫データベースだけです。</div>
       <div style="border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px">
         <div style="font-weight:700;margin-bottom:6px">① 表を読み取る（表 → 在庫ツール）</div>
-        <div class="muted" style="margin-bottom:8px">表にある品を製品マスタに登録します（登録済みのものはそのまま）。メーカー名は製品の備考に入れ、取引先（入庫元）にも登録します。棚卸の進行中は、表の数量を「数えた数」として取り込むこともできます。在庫が変わるのは「確定」を押したときです。</div>
+        <div class="muted" style="margin-bottom:8px">表にある品を製品マスタに登録します（登録済みのものはそのまま）。メーカー名は製品の備考に入れ、取引先（入庫元）にも登録します。登録済みの製品で仕入単価が空のものには、表の単価を入れます。棚卸の進行中は、表の数量を「数えた数」として取り込むこともできます。在庫が変わるのは「確定」を押したときです。</div>
         <input type="file" id="tf-file" accept=".xlsx,.xlsm,.xls" style="max-width:100%">
         <label style="display:flex;align-items:center;gap:6px;margin-top:8px"><input type="checkbox" id="tf-qty"> 数量も「数えた数」として取り込む（進行中の棚卸があるときだけ）</label>
         <div id="tf-log" class="import-log hidden" style="margin-top:8px"></div>
@@ -1303,7 +1303,7 @@ function parseTakeForm(wb) {
     if (cs.length > cols.length) { cols = cs; hdr = r; }
   }
   if (!cols.length) return { err: '「品名」「数量」の見出しが見つかりません。棚卸資産の表を選んでください。' };
-  var pages = [], rows = [];
+  var pages = [], rows = [], skipped = [];
   cols.forEach(function(c, i) {
     var pg = { no: i + 1, nameCol: c, qtyCol: -1, priceCol: -1, makerCol: -1, label: '', category: '', disposal: false };
     for (var k = 1; k <= 7 && (i + 1 >= cols.length || c + k < cols[i + 1]); k++) {
@@ -1321,11 +1321,13 @@ function parseTakeForm(wb) {
     for (var r2 = hdr + 1; r2 <= rg.e.r; r2++) {
       var name = txt(r2, c).trim(); if (!name || /^合計$/.test(name.replace(/\s/g, ''))) continue;
       var qc = cellAt(r2, pg.qtyCol), pc = pg.priceCol >= 0 ? cellAt(r2, pg.priceCol) : null;
+      // 数量・単価・メーカー名がすべて空の行は、区分の見出し（「電子部品」「ねじ類」など）とみなして製品にしない
+      if (!(qc && (qc.v != null && qc.v !== '' || qc.f)) && !(pc && pc.v != null && pc.v !== '') && !(pg.makerCol >= 0 && txt(r2, pg.makerCol).trim())) { skipped.push(name + '（' + pg.no + 'ページ）'); continue; }
       rows.push({ page: pg, r: r2, label: name, maker: pg.makerCol >= 0 ? txt(r2, pg.makerCol).trim() : '', qty: qc && qc.v != null && qc.v !== '' ? qc.v : null, qtyNoValue: !!(qc && qc.f && qc.v == null),
         price: pc && typeof pc.v === 'number' ? pc.v : null, qtyAddr: XLSX.utils.encode_cell({ r: r2, c: pg.qtyCol }) });
     }
   });
-  return { sheet: sn, pages: pages, rows: rows };
+  return { sheet: sn, pages: pages, rows: rows, skipped: skipped };
 }
 // 表の各行を製品に対応づける。対応がなければ新規登録の候補（code/name）を付ける
 function matchTakeForm(form) {
@@ -1388,15 +1390,18 @@ function validMaker(m) { m = nfkc(m).replace(/\s+/g, ' ').trim(); return m && !/
 // 取引先に未登録のメーカーと、備考にメーカー名が入っていない製品を洗い出す（matchTakeForm の後に呼ぶ）
 function planMakers(form) {
   var have = {}; state.partners.forEach(function(p) { have[normPartner(nfkc(p.name))] = 1; });
-  var partners = [], seenP = {}, ups = {}, groups = {};
+  var partners = [], seenP = {}, ups = {}, groups = {}, pr = {}, prGroups = {};
   form.rows.forEach(function(r) {
+    // 登録済みで仕入単価が空の製品には、表の単価を入れる（単価が入っている製品は変えない）
+    if (r.product && r.product.unit_price == null && r.price != null && !pr[r.product.id]) { pr[r.product.id] = 1; (prGroups[r.price] = prGroups[r.price] || []).push(r.product.id); }
     var m = validMaker(r.maker); if (!m) return;
     var k = normPartner(m); if (k && !have[k] && !seenP[k]) { seenP[k] = 1; partners.push({ name: m, kind: 'supplier', note: '棚卸資産の表のメーカー名から登録' }); }
     var p = r.product; if (!p || ups[p.id] || String(p.note || '').indexOf('メーカー:') >= 0) return;
     ups[p.id] = 1; var note = 'メーカー: ' + m + (p.note ? '　' + p.note : ''); (groups[note] = groups[note] || []).push(p.id);
   });
   var gl = []; Object.keys(groups).forEach(function(note) { for (var i = 0; i < groups[note].length; i += 200) gl.push({ note: note, ids: groups[note].slice(i, i + 200) }); });
-  return { partners: partners, groups: gl, nProducts: Object.keys(ups).length };
+  var pl = []; Object.keys(prGroups).forEach(function(price) { for (var i = 0; i < prGroups[price].length; i += 200) pl.push({ price: Number(price), ids: prGroups[price].slice(i, i + 200) }); });
+  return { partners: partners, groups: gl, nProducts: Object.keys(ups).length, prices: pl, nPrices: Object.keys(pr).length };
 }
 function chunked(list, size, fn) { var i = 0, out = []; function step() { if (i >= list.length) return Promise.resolve(out); var part = list.slice(i, i + size); i += size; return fn(part).then(function(r) { if (r && r.error) throw r.error; if (r && r.data) out = out.concat(r.data); return step(); }); } return step(); }
 function qtyOk(v) { return typeof v === 'number' && isFinite(v) && v >= 0 && Math.floor(v) === v; }
@@ -1428,7 +1433,9 @@ function previewTakeForm() {
     var mk = planMakers(form);
     if (mk.partners.length) L.push('・メーカーを取引先（入庫元）に登録：' + mk.partners.length + ' 社\n　' + mk.partners.map(function(p) { return p.name; }).join('、'));
     if (mk.nProducts) L.push('・登録済みの製品の備考にメーカー名を入れる：' + mk.nProducts + ' 件');
-    var any = news.length || withQty || mk.partners.length || mk.nProducts;
+    if (mk.nPrices) L.push('・単価が空の登録済み製品に、表の単価を入れる：' + mk.nPrices + ' 件');
+    if (form.skipped.length) L.push('・数量・単価・メーカー名がすべて空のため、見出しとみなして飛ばす行：' + form.skipped.length + ' 行\n　' + form.skipped.join('、'));
+    var any = news.length || withQty || mk.partners.length || mk.nProducts || mk.nPrices;
     if (!any) L.push('新しく登録するものはありません。');
     formLog('tf-log', L);
     if (any) { pendingForm = { file: f, withQty: withQty, decisions: {} }; $('tf-run').classList.remove('hidden'); renderFormMap(news); updateFormRun(); }
@@ -1462,6 +1469,9 @@ $('tf-run').addEventListener('click', function() {
       return chunked(mk.partners, 200, function(part) { return sb.from('inv_partners').insert(part); }).then(function() {
         return chunked(mk.groups, 1, function(part) { return sb.from('inv_products').update({ note: part[0].note }).in('id', part[0].ids); });
       }).then(function() {
+        return chunked(mk.prices, 1, function(part) { return sb.from('inv_products').update({ unit_price: part[0].price }).in('id', part[0].ids); });
+      }).then(function() {
+        if (mk.nPrices) done.push('製品 ' + mk.nPrices + ' 件に表の単価を入れました。');
         if (mk.partners.length) done.push('メーカー ' + mk.partners.length + ' 社を取引先（入庫元）に登録しました。');
         if (mk.nProducts) done.push('製品 ' + mk.nProducts + ' 件の備考にメーカー名を入れました。');
       });
