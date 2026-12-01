@@ -153,7 +153,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01c</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01d</small></div>
   <div class="user"><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -783,12 +783,13 @@ function renderStock() {
       '<td>' + ((productById(s.id) || {}).photo ? '<img class="pthumb" data-pphoto="' + s.id + '" alt="" style="margin-right:6px;float:left">' : '') + esc(s.name) + '</td><td class="hide-sm">' + esc(s.category) + '</td>' +
       '<td class="num"><span class="stock-big">' + s.stock + '</span> <span class="muted">' + esc(s.unit) + '</span>' + (low ? '<span class="low-flag">要発注</span>' : '') + extra + '</td>' +
       '<td class="num hide-sm">' + s.reorder_point + '</td><td class="hide-sm">' + fmtDate(s.last_tx_date) + '</td>' +
-      '<td><button class="btn sm" data-entry="' + s.id + '">入出庫</button></td></tr>';
+      '<td><button class="btn sm" data-entry="' + s.id + '">入出庫</button>' + (state.takePhotoMap && state.takePhotoMap[s.id] ? ' <button class="btn sm" data-stph="' + s.id + '" title="棚卸で撮った写真">📷' + state.takePhotoMap[s.id].n + '</button>' : '') + '</td></tr>';
   }).join('') : '<tr><td colspan="7" class="muted">製品が登録されていません。「製品」タブから追加するか、「取込/出力」から一括登録してください。</td></tr>';
   loadProductThumbs(tb);
   tb.querySelectorAll('tr.clickable').forEach(function(tr) {
     tr.addEventListener('click', function(e) {
       if (e.target.getAttribute('data-pphoto')) { e.stopPropagation(); return; }
+      if (e.target.getAttribute('data-stph')) { openStockPhotos(+e.target.getAttribute('data-stph')); return; }
       if (e.target.getAttribute('data-entry')) { var p = productById(+e.target.getAttribute('data-entry')); $('e-product').value = p.code + ' ' + p.name; updateProductInfo(); switchView('entry'); $('e-qty').focus(); return; }
       var p2 = productById(+tr.getAttribute('data-id')); $('h-q').value = p2.code; $('h-type').value = ''; renderHistory(); switchView('history');
     });
@@ -1036,13 +1037,14 @@ function applyVoice(alts) {
 
 // ───────────────────────── 棚卸 ─────────────────────────
 // 数えた数を見つけるたびに入力（inv_stocktake_counts に1行ずつ）→ 確定で「数えた合計 − 帳簿在庫」を調整として登録（RPC inv_stocktake_commit）
-state.takes = []; state.take = null; state.counts = []; state.takeErr = '';
+state.takes = []; state.take = null; state.counts = []; state.takeErr = ''; state.takePhotoMap = {};
 var takePending = null; // 新規登録して数える：製品保存後に追加する { code, qty, place }
 var TAKE_STATUS = { open: '進行中', done: '確定済み', cancelled: '中止' };
 function loadTake() {
   return sb.from('inv_stocktakes').select('*').order('id', { ascending: false }).limit(50).then(function(r) {
     if (r.error) { state.takeErr = r.error.message; state.takes = []; state.take = null; state.counts = []; renderTake(); return; }
     state.takeErr = ''; state.takes = r.data; state.take = r.data.find(function(x) { return x.status === 'open'; }) || null;
+    loadTakePhotoMap();
     if (!state.take) { state.counts = []; renderTake(); return; }
     var tid = state.take.id;
     return fetchAll(function() { return sb.from('inv_stocktake_counts').select('*').eq('stocktake_id', tid).order('id', { ascending: false }); }).then(function(c) {
@@ -1050,6 +1052,31 @@ function loadTake() {
       renderTake();
     });
   });
+}
+// 確定済みの棚卸で撮った写真を、製品ごとに（いちばん新しい棚卸の分だけ）在庫一覧から見られるようにする
+function loadTakePhotoMap() {
+  var done = {}; state.takes.forEach(function(t) { if (t.status === 'done') done[t.id] = t; });
+  return fetchAll(function() { return sb.from('inv_stocktake_counts').select('id,stocktake_id,product_id,qty,place,photos,created_by,created_at').neq('photos', '{}').order('id', { ascending: false }); }).then(function(r) {
+    var m = {};
+    if (!r.error) r.data.forEach(function(c) {
+      if (c.product_id == null || !done[c.stocktake_id] || !(c.photos && c.photos.length)) return;
+      var e = m[c.product_id]; if (!e) e = m[c.product_id] = { take: done[c.stocktake_id], counts: [], n: 0 };
+      if (e.take.id !== c.stocktake_id) return; // id の新しい順に来るので、最初に出てきた棚卸がいちばん新しい
+      e.counts.push(c); e.n += c.photos.length;
+    });
+    state.takePhotoMap = m; renderStock();
+  });
+}
+function openStockPhotos(pid) {
+  var e = state.takePhotoMap[pid], p = productById(pid) || {}; if (!e) return;
+  $('ph-title').textContent = (p.code || '') + '　棚卸「' + e.take.name + '」の写真';
+  $('ph-body').innerHTML = '<div class="muted">読み込み中…</div>'; $('ph-modal').classList.add('show');
+  Promise.all(e.counts.map(function(c) {
+    return Promise.all(c.photos.map(function(path) { return sb.storage.from(PHOTO_BUCKET).createSignedUrl(path, 3600); })).then(function(rs) {
+      return '<div class="muted" style="margin:6px 0 4px">' + fmtDT(c.created_at) + '　数えた数 ' + c.qty + (c.place ? '　' + esc(c.place) : '') + '　' + esc(String(c.created_by).split('@')[0]) + '</div>' +
+        rs.map(function(r) { return r.error || !r.data ? '<div class="muted">表示できません: ' + esc(r.error ? r.error.message : '') + '</div>' : '<a href="' + r.data.signedUrl + '" target="_blank" rel="noopener"><img src="' + r.data.signedUrl + '" loading="lazy"></a>'; }).join('');
+    });
+  })).then(function(parts) { $('ph-body').innerHTML = parts.join(''); });
 }
 function takeTargets() { return state.products.filter(function(p) { return p.kind !== 'kit' && (p.active || state.counts.some(function(c) { return c.product_id === p.id; })); }); }
 function takeTotals() {
