@@ -154,7 +154,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01k</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01l</small></div>
   <div class="user"><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -576,7 +576,7 @@
       <div><label class="f">品名 *（何の製品か分かる名前）</label><input type="text" id="p-name" placeholder="例：Bluetoothヘッドセット、無線機、充電ステーション"></div>
     </div>
     <div class="row" style="margin-top:10px">
-      <div><label class="f">カテゴリ（例：Bluetooth / 無線 / 有線 / 部品 / アクセサリ）</label><input type="text" id="p-cat" list="cat-list" placeholder="一覧から選ぶか入力"><datalist id="cat-list"></datalist></div>
+      <div><label class="f">カテゴリ（例：Bluetooth / 無線 / 有線 / 部品 / アクセサリ）</label><select id="p-cat-sel"></select><input type="text" id="p-cat" class="hidden" placeholder="新しいカテゴリ名を入力" style="margin-top:6px"><datalist id="cat-list"></datalist></div>
       <div><label class="f">単位</label><input type="text" id="p-unit" value="台"></div>
       <div><label class="f">発注点（これ以下で警告）</label><input type="number" id="p-reorder" value="0" min="0"></div>
       <div class="price-only"><label class="f">仕入単価（円・任意・在庫金額の計算用）</label><input type="number" id="p-price" inputmode="decimal" min="0" step="0.01" placeholder="未設定"></div>
@@ -756,6 +756,13 @@ function withAuthRetry(run) {
     });
   });
 }
+// カテゴリのプルダウン：既存のカテゴリから選ぶ。「新しいカテゴリを入力」を選んだときだけ入力欄を出す
+function fillCatSelect(cur) {
+  var sel = $('p-cat-sel'); if (!sel) return; cur = cur || '';
+  var names = (state.catNames || []).slice(); if (cur && names.indexOf(cur) < 0) names.push(cur);
+  sel.innerHTML = '<option value="">（未設定）</option>' + names.map(function(c) { return '<option value="' + esc(c) + '"' + (c === cur ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '<option value="__new">＋ 新しいカテゴリを入力</option>';
+  sel.value = cur; $('p-cat').value = cur; $('p-cat').classList.add('hidden');
+}
 function loadAll() {
   return Promise.all([
     fetchAll(function() { return sb.from('inv_products').select('*').order('code'); }),
@@ -860,6 +867,7 @@ function renderEntryLists() {
   var catSet = state.products.reduce(function(a, p) { if (p.category) a[p.category] = 1; return a; }, {});
   ['Bluetooth', '無線', '有線', '部品', 'アクセサリ'].forEach(function(c) { catSet[c] = 1; });
   $('cat-list').innerHTML = Object.keys(catSet).map(function(c) { return '<option value="' + esc(c) + '">'; }).join('');
+  state.catNames = Object.keys(catSet); fillCatSelect($('p-cat').value);
 }
 function plabel(p) { return p.name && p.name !== p.code ? p.code + ' ' + p.name : p.code; }
 function resolveProduct(text) {
@@ -1932,6 +1940,7 @@ $('p-photo').addEventListener('change', function() {
 $('p-photo-rm').addEventListener('click', function() { pPhoto.blob = null; pPhoto.remove = true; renderPPhoto(); });
 $('p-add').addEventListener('click', function() { openProduct(null); });
 $('p-cancel').addEventListener('click', function() { $('p-modal').classList.remove('show'); takePending = null; });
+$('p-cat-sel').addEventListener('change', function() { var nw = this.value === '__new'; $('p-cat').classList.toggle('hidden', !nw); $('p-cat').value = nw ? '' : this.value; if (nw) $('p-cat').focus(); });
 $('p-kind').addEventListener('change', function() { $('p-bom').classList.toggle('hidden', $('p-kind').value === 'item'); if ($('p-kind').value !== 'item' && !$('p-bom-rows').children.length) addBomRow(null, 1); });
 $('p-bom-add').addEventListener('click', function() { addBomRow(null, 1); });
 function addBomRow(child, qty) {
@@ -1942,7 +1951,7 @@ function addBomRow(child, qty) {
 }
 function openProduct(p) {
   $('p-modal-title').textContent = p ? '製品を編集' : '製品を追加';
-  $('p-id').value = p ? p.id : ''; $('p-code').value = p ? p.code : ''; $('p-name').value = p ? p.name : ''; $('p-cat').value = p ? p.category : '';
+  $('p-id').value = p ? p.id : ''; $('p-code').value = p ? p.code : ''; $('p-name').value = p ? p.name : ''; fillCatSelect(p ? p.category : '');
   $('p-unit').value = p ? p.unit : '台'; $('p-reorder').value = p ? p.reorder_point : 0; $('p-note').value = p ? p.note : ''; $('p-active').checked = p ? p.active : true;
   $('p-price').value = p && p.unit_price != null ? p.unit_price : ''; $('p-yomi').value = p ? (p.yomi || '') : '';
   pPhoto = { current: p ? (p.photo || '') : '', blob: null, remove: false }; renderPPhoto();
