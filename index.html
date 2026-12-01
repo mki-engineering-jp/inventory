@@ -153,7 +153,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01a</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01b</small></div>
   <div class="user"><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -1321,9 +1321,9 @@ function parseTakeForm(wb) {
     for (var r2 = hdr + 1; r2 <= rg.e.r; r2++) {
       var name = txt(r2, c).trim(); if (!name || /^合計$/.test(name.replace(/\s/g, ''))) continue;
       var qc = cellAt(r2, pg.qtyCol), pc = pg.priceCol >= 0 ? cellAt(r2, pg.priceCol) : null;
-      // 数量・単価・メーカー名がすべて空の行は、区分の見出し（「電子部品」「ねじ類」など）とみなして製品にしない
-      if (!(qc && (qc.v != null && qc.v !== '' || qc.f)) && !(pc && pc.v != null && pc.v !== '') && !(pg.makerCol >= 0 && txt(r2, pg.makerCol).trim())) { skipped.push(name + '（' + pg.no + 'ページ）'); continue; }
-      rows.push({ page: pg, r: r2, label: name, maker: pg.makerCol >= 0 ? txt(r2, pg.makerCol).trim() : '', qty: qc && qc.v != null && qc.v !== '' ? qc.v : null, qtyNoValue: !!(qc && qc.f && qc.v == null),
+      // 数量・単価・メーカー名がすべて空の行：登録済みの製品ならふつうに扱う（今は在庫がないだけの品）。未登録なら自動では登録しない（区分の見出しかもしれないため）
+      var blank = !(qc && (qc.v != null && qc.v !== '' || qc.f)) && !(pc && pc.v != null && pc.v !== '') && !(pg.makerCol >= 0 && txt(r2, pg.makerCol).trim());
+      rows.push({ page: pg, r: r2, blank: blank, label: name, maker: pg.makerCol >= 0 ? txt(r2, pg.makerCol).trim() : '', qty: qc && qc.v != null && qc.v !== '' ? qc.v : null, qtyNoValue: !!(qc && qc.f && qc.v == null),
         price: pc && typeof pc.v === 'number' ? pc.v : null, qtyAddr: XLSX.utils.encode_cell({ r: r2, c: pg.qtyCol }) });
     }
   });
@@ -1333,7 +1333,7 @@ function parseTakeForm(wb) {
 function matchTakeForm(form) {
   var byCode = {}, byFull = {};
   state.products.forEach(function(p) { byCode[normLabel(p.code)] = p; if (p.name && p.name !== p.code) byFull[normLabel(p.code + p.name)] = p; });
-  var nsuf = normLabel(DISPOSAL_SUFFIX), seen = {};
+  var nsuf = normLabel(DISPOSAL_SUFFIX), seen = {}; form.skipped = [];
   form.rows.forEach(function(row) { row.d = deriveCode(row.label); if (row.d.derived) { var k = (row.page.disposal ? 'D|' : '') + normLabel(row.d.code); (seen[k] = seen[k] || {})[normLabel(row.label)] = 1; } });
   var news = {};
   form.rows.forEach(function(row) {
@@ -1341,6 +1341,7 @@ function matchTakeForm(form) {
     var uniq = row.d.derived && Object.keys(seen[(dis ? 'D|' : '') + normLabel(row.d.code)]).length === 1;
     row.product = byCode[full + (dis ? nsuf : '')] || (!dis && byFull[full]) || (uniq && byCode[normLabel(row.d.code) + (dis ? nsuf : '')]) || null;
     row.newKey = null;
+    if (!row.product && row.blank) { form.skipped.push(row.label + '（' + row.page.no + 'ページ）'); return; }
     if (!row.product) {
       var code = (uniq ? row.d.code : nfkc(row.label).replace(/\s+/g, ' ').trim()) + suf, key = normLabel(code);
       if (!news[key]) news[key] = { code: code, name: uniq ? row.d.name : code.replace(DISPOSAL_SUFFIX, ''), category: row.page.category, unit: row.page.no <= 2 || dis ? '台' : '個', unit_price: row.price, _label: row.label, _disposal: dis, _page: row.page.no, note: (validMaker(row.maker) ? 'メーカー: ' + validMaker(row.maker) + '　' : '') + '棚卸資産の表（' + row.page.no + 'ページ）から登録' };
@@ -1434,7 +1435,7 @@ function previewTakeForm() {
     if (mk.partners.length) L.push('・メーカーを取引先（入庫元）に登録：' + mk.partners.length + ' 社\n　' + mk.partners.map(function(p) { return p.name; }).join('、'));
     if (mk.nProducts) L.push('・登録済みの製品の備考にメーカー名を入れる：' + mk.nProducts + ' 件');
     if (mk.nPrices) L.push('・単価が空の登録済み製品に、表の単価を入れる：' + mk.nPrices + ' 件');
-    if (form.skipped.length) L.push('・数量・単価・メーカー名がすべて空のため、見出しとみなして飛ばす行：' + form.skipped.length + ' 行\n　' + form.skipped.join('、'));
+    if (form.skipped.length) L.push('・登録がなく、数量・単価・メーカー名もすべて空のため、自動では登録しない行：' + form.skipped.length + ' 行（区分の見出しでなく製品なら、「製品」タブで同じ名前で登録してください）\n　' + form.skipped.join('、'));
     var any = news.length || withQty || mk.partners.length || mk.nProducts || mk.nPrices;
     if (!any) L.push('新しく登録するものはありません。');
     formLog('tf-log', L);
