@@ -154,7 +154,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01j</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01k</small></div>
   <div class="user"><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -1099,7 +1099,8 @@ function loadTakePhotoMap() {
       if (e.take.id !== c.stocktake_id) return; // id の新しい順に来るので、最初に出てきた棚卸がいちばん新しい
       e.counts.push(c); e.n += c.photos.length;
     });
-    state.takePhotoMap = m; renderStock();
+    var had = Object.keys(state.takePhotoMap).length, has = Object.keys(m).length;
+    state.takePhotoMap = m; if (had || has) renderStock();
   });
 }
 // 前回の棚卸（いちばん新しい確定済み、または表から記録した「前回の記録」）で数えた数。「前回と同じ」入力に使う
@@ -1134,6 +1135,7 @@ function takeTotals() {
   return m;
 }
 function diffHtml(d) { return d === 0 ? '<span class="muted">0</span>' : '<strong style="color:' + (d > 0 ? 'var(--in)' : 'var(--danger)') + '">' + (d > 0 ? '+' : '') + d + '</strong>'; }
+var takeListSig = '', TAKE_ROWS_MAX = 80;
 function renderTake() {
   if (!$('view-take')) return;
   var open = !!state.take;
@@ -1150,7 +1152,9 @@ function renderTake() {
   if (!open) return;
   $('take-title').textContent = state.take.name;
   var targets = takeTargets(), tot = takeTotals();
-  $('take-product-list').innerHTML = targets.map(function(p) { return '<option value="' + esc(plabel(p)) + '">'; }).join('');
+  // 候補の一覧（数百件）は、製品が変わったときだけ作り直す
+  var sig = targets.length + ':' + state.products.length + ':' + (targets.length ? targets[targets.length - 1].id + targets[0].code : '');
+  if (takeListSig !== sig) { takeListSig = sig; $('take-product-list').innerHTML = targets.map(function(p) { return '<option value="' + esc(plabel(p)) + '">'; }).join(''); }
   var q = $('take-q').value.trim().toLowerCase(), f = $('take-filter').value, nCounted = 0, nDiff = 0;
   var rows = targets.map(function(p) {
     var t = tot[p.id], book = stockOf(p.id), diff = t ? t.total - book : null;
@@ -1166,11 +1170,16 @@ function renderTake() {
     return true;
   });
   var tb = $('take-table').querySelector('tbody');
+  var total = shown.length; if (!q && shown.length > TAKE_ROWS_MAX) {
+    // 絞り込みなしのときは、数えたもの（新しい順）を先に、残りは一部だけ表示する。全部を毎回描くとスマホが重くなる
+    var cnt = shown.filter(function(r) { return r.t; }), rest = shown.filter(function(r) { return !r.t; });
+    shown = cnt.concat(rest).slice(0, Math.max(TAKE_ROWS_MAX, Math.min(cnt.length, 300)));
+  }
   tb.innerHTML = shown.length ? shown.map(function(r) {
     return '<tr' + (r.t ? '' : ' style="opacity:.75"') + '><td><strong>' + esc(r.p.code) + '</strong>' + (r.p.active ? '' : ' <span class="pill gray">廃番</span>') + '<span class="sub-sm only-sm">' + esc(r.p.name) + '</span></td><td class="hide-sm">' + esc(r.p.name) + '</td>' +
       '<td class="num">' + (prevOf(r.p.id) == null ? '<span class="muted">–</span>' : prevOf(r.p.id)) + '</td><td class="num">' + r.book + '</td><td class="num">' + (r.t ? '<span class="stock-big">' + r.t.total + '</span>' : '<span class="muted">未</span>') + '</td><td class="num">' + (r.t ? diffHtml(r.diff) : '') + '</td>' +
       '<td>' + (r.t ? '<button class="btn sm" data-tkd="' + r.p.id + '">内訳 ' + r.t.n + '</button>' : '<button class="btn sm" data-tkin="' + r.p.id + '">数える</button>' + (prevOf(r.p.id) != null ? ' <button class="btn sm" data-tksame="' + r.p.id + '" title="前回と同じ数（' + prevOf(r.p.id) + '）を入れる">同じ</button>' : '')) + '</td></tr>';
-  }).join('') : '<tr><td colspan="7" class="muted">該当する製品がありません。</td></tr>';
+  }).join('') + (total > shown.length ? '<tr><td colspan="7" class="muted">ほか ' + (total - shown.length) + ' 件。型番や品名で検索すると表示されます。</td></tr>' : '') : '<tr><td colspan="7" class="muted">該当する製品がありません。</td></tr>';
   tb.querySelectorAll('[data-tksame]').forEach(function(b) { b.addEventListener('click', function() {
     var pid = +b.getAttribute('data-tksame'), p = productById(pid), v = prevOf(pid); if (!p || v == null || !state.take) return;
     b.disabled = true; takeInsert({ stocktake_id: state.take.id, product_id: pid, qty: v, place: $('take-place').value.trim() }, p.code);
@@ -1233,7 +1242,7 @@ function uploadTakePhotos(countId) {
     var path = 'take/' + countId + '/' + Date.now() + '_' + i + '.jpg';
     chain = chain.then(function() { return sb.storage.from(PHOTO_BUCKET).upload(path, ph.blob, { contentType: 'image/jpeg', upsert: false }); }).then(function(r) { if (r.error) throw r.error; paths.push(path); });
   });
-  return chain.then(function() { return sb.from('inv_stocktake_counts').update({ photos: paths }).eq('id', countId); }).then(function(r) { if (r.error) throw r.error; });
+  return chain.then(function() { return sb.from('inv_stocktake_counts').update({ photos: paths }).eq('id', countId); }).then(function(r) { if (r.error) throw r.error; return paths; });
 }
 function openTakePhotos(c) {
   var p = c.product_id ? productById(c.product_id) || {} : {};
@@ -1251,18 +1260,22 @@ function takeInsert(rec, label) {
   setBusy('take-add', true, '追加中...');
   return withAuthRetry(function() { return sb.from('inv_stocktake_counts').insert(rec).select(); }).then(function(r) {
     if (r.error || !takePhotos.length) return r;
-    return uploadTakePhotos(r.data && r.data[0] ? r.data[0].id : null).then(function() { return r; }).catch(function(e) { toast('数は追加できましたが、写真の保存に失敗しました: ' + (e.message || e)); return r; });
+    return uploadTakePhotos(r.data && r.data[0] ? r.data[0].id : null).then(function(paths) { if (paths && r.data && r.data[0]) r.data[0].photos = paths; return r; }).catch(function(e) { toast('数は追加できましたが、写真の保存に失敗しました: ' + (e.message || e)); return r; });
   }).then(function(r) {
     setBusy('take-add', false, '数えた分を追加');
     if (r.error) { showMsg('take-msg', '追加できませんでした: ' + r.error.message, 'err'); return false; }
     clearTakePhotos();
     showMsg('take-msg', '', ''); $('take-unknown').classList.add('hidden');
     $('take-product').value = ''; $('take-qty').value = ''; showMsg('take-mic-msg', '', '');
-    return loadTake().then(function() {
+    // 入力のたびに全部を読み直すと古いスマホで固まるので、登録できた1件を手元の一覧に足して画面だけ直す（ほかの人の入力は「更新」で読み込む）
+    var row = r.data && r.data[0];
+    var after = function() {
       var t = rec.product_id ? takeTotals()[rec.product_id] : null;
       toast(label + ' を ' + rec.qty + ' 追加' + (t ? '（合計 ' + t.total + ' ／ 帳簿 ' + stockOf(rec.product_id) + '）' : '（メモのみ）'));
       $('take-product').focus(); return true;
-    });
+    };
+    if (row && state.take && row.stocktake_id === state.take.id) { state.counts.unshift(row); renderTake(); return after(); }
+    return loadTake().then(after);
   });
 }
 $('take-add').addEventListener('click', function() {
@@ -1317,7 +1330,7 @@ function takeDeleteCount(id) {
   var c = state.counts.find(function(x) { return x.id === id; }); if (!c) return;
   var p = c.product_id ? productById(c.product_id) : null;
   if (!confirm('この入力を取り消しますか？\n' + (p ? p.code : c.memo_code) + '：' + c.qty + (c.place ? '（' + c.place + '）' : ''))) return;
-  sb.from('inv_stocktake_counts').delete().eq('id', id).then(function(r) { if (r.error) { toast('取り消せませんでした: ' + r.error.message); return; } deletePhotos(c.photos); toast('入力を取り消しました'); loadTake(); });
+  sb.from('inv_stocktake_counts').delete().eq('id', id).then(function(r) { if (r.error) { toast('取り消せませんでした: ' + r.error.message); return; } deletePhotos(c.photos); toast('入力を取り消しました'); state.counts = state.counts.filter(function(x) { return x.id !== id; }); renderTake(); });
 }
 // 確定
 function takePlan() {
