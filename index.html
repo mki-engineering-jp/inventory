@@ -169,7 +169,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01t</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01u</small></div>
   <div class="user"><select id="font-size" title="文字の大きさ"><option value="">文字：標準</option><option value="l">文字：大</option><option value="xl">文字：特大</option></select><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -1861,7 +1861,8 @@ function planTakeFormOut(form) {
   var edits = {}, used = {}, un = [], dup = [], neg = [];
   form.rows.forEach(function(r) {
     if (!r.product) { un.push(r.label); return; }
-    if (used[r.product.id]) { dup.push(r.label + '（' + r.page.no + 'ページ）'); return; }
+    // 同じ品が表に2行以上あるとき：1行目に在庫の合計を書き、2行目以降は 0 にする（前の数字を残すと二重に数えてしまうため）
+    if (used[r.product.id]) { dup.push(r.label + '（' + r.page.no + 'ページ）'); edits[r.qtyAddr] = 0; return; }
     used[r.product.id] = 1; var s = stockOf(r.product.id); edits[r.qtyAddr] = s; if (s < 0) neg.push(r.product.code + '=' + s);
   });
   var missing = state.stock.filter(function(s) { return s.kind !== 'kit' && s.stock !== 0 && !used[s.id]; });
@@ -1877,7 +1878,7 @@ $('tx-file').addEventListener('change', function() {
     var L = ['シート「' + form.sheet + '」：' + form.pages.length + ' ページ、品名のある行 ' + form.rows.length + ' 行', '・今の在庫数を書き込む：' + n + ' 行'];
     if (state.take) L.push('※ 棚卸が進行中です。書き込まれるのは「確定」済みの在庫数です。数えた数を反映するには、先に確定してください。');
     if (pl.un.length) L.push('※ 在庫ツールに登録がなく、数量をそのまま残す行：' + pl.un.length + ' 行（型番ちがいの可能性があります。①の「表を読み取る」で確認できます）\n　' + pl.un.join('、'));
-    if (pl.dup.length) L.push('※ 同じ品が表に2回以上あるため、2回目以降はそのまま残す行：' + pl.dup.slice(0, 6).join('、'));
+    if (pl.dup.length) L.push('※ 同じ品が表に2行以上あります。1行目に在庫の合計を書き、2行目以降は 0 にします（行ごとに分けたいときは、書き出したあと Excel で直してください）：' + pl.dup.length + ' 行\n　' + pl.dup.join('、'));
     if (pl.neg.length) L.push('※ 在庫がマイナスの製品があります：' + pl.neg.join('、'));
     if (pl.missing.length) L.push('※ 在庫があるのに表に行がない製品：' + pl.missing.length + ' 件（' + pl.missing.map(function(s) { return s.code + '=' + s.stock; }).join('、') + '）。表に行を足すか、型番ちがいでないか確認してください。');
     formLog('tx-log', L);
