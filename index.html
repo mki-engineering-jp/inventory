@@ -169,7 +169,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01q</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01r</small></div>
   <div class="user"><select id="font-size" title="文字の大きさ"><option value="">文字：標準</option><option value="l">文字：大</option><option value="xl">文字：特大</option></select><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -657,6 +657,7 @@
 <div class="modal-bg" id="tkc-modal">
   <div class="modal" style="max-width:640px">
     <h3>棚卸を確定して在庫に反映</h3>
+    <div class="msg err" style="display:block;margin-bottom:10px"><strong>注意：確定は取り消せません。</strong>確定すると、数えた数が最新の在庫数になり、全員この棚卸に入力できなくなります。数え終わっていない人がいないか確認してください。</div>
     <div id="tkc-body"></div>
     <div style="margin-top:12px"><label class="f">調整の日付（履歴に残る日付）</label><input type="date" id="tkc-date"></div>
     <div id="tkc-msg" class="msg"></div>
@@ -1445,15 +1446,24 @@ $('take-commit').addEventListener('click', function() {
     if (pl.memos) h += '<div class="muted" style="margin-top:10px">登録しなかった品のメモ ' + pl.memos + ' 件は在庫には反映されません。</div>';
     $('tkc-body').innerHTML = h; $('tkc-date').value = todayStr(); showMsg('tkc-msg', '', '');
     var all = $('tkc-all'); if (all) all.addEventListener('change', function() { $('tkc-body').querySelectorAll('.tkc-zero').forEach(function(x) { x.checked = all.checked; }); });
-    $('tkc-modal').classList.add('show');
+    tkcDisarm(); $('tkc-modal').classList.add('show');
   });
 });
-$('tkc-cancel').addEventListener('click', function() { $('tkc-modal').classList.remove('show'); });
+var tkcArmed = false, tkcTimer = null, tkcAt = 0;
+function tkcDisarm() { tkcArmed = false; clearTimeout(tkcTimer); var b = $('tkc-run'); b.textContent = 'この内容で確定する'; b.classList.remove('danger'); b.classList.add('primary'); }
+$('tkc-cancel').addEventListener('click', function() { tkcDisarm(); $('tkc-modal').classList.remove('show'); });
 $('tkc-run').addEventListener('click', function() {
   if (!state.take) return;
   var zero = []; $('tkc-body').querySelectorAll('.tkc-zero').forEach(function(x) { if (x.checked) zero.push(+x.value); });
   if (!state.counts.some(function(c) { return c.product_id != null; }) && !zero.length) { showMsg('tkc-msg', 'まだ何も数えていません。', 'err'); return; }
-  if (!confirm('棚卸を確定します。数えた数が最新の在庫数になり、この棚卸には追加入力できなくなります。よろしいですか？')) return;
+  // 2回押しで確定：1回目は注意を出してボタンを赤に変えるだけ。数秒以内にもう一度押したときだけ確定する
+  if (!tkcArmed) {
+    tkcArmed = true; tkcAt = Date.now(); var b = $('tkc-run'); b.textContent = 'もう一度押すと確定します'; b.classList.add('danger'); b.classList.remove('primary');
+    showMsg('tkc-msg', '確定すると、数えた数がそのまま最新の在庫数になり、この棚卸にはもう入力できません。取り消すボタンはありません。内容に間違いがなければ、もう一度押してください。', 'err');
+    clearTimeout(tkcTimer); tkcTimer = setTimeout(tkcDisarm, 8000); return;
+  }
+  if (Date.now() - tkcAt < 800) return; // 続けて2回触れてしまっただけ（ダブルタップ）では確定しない
+  tkcDisarm();
   setBusy('tkc-run', true, '確定中...');
   sb.rpc('inv_stocktake_commit', { p_id: state.take.id, p_date: $('tkc-date').value || todayStr(), p_zero_ids: zero }).then(function(r) {
     setBusy('tkc-run', false, 'この内容で確定する');
