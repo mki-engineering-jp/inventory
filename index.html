@@ -123,8 +123,9 @@
   .sg .it .c { font-weight: 700; }
   .sg .it .n { color: var(--muted, #667); font-size: 12px; }
   .sg .more { padding: 8px 12px; font-size: 12px; color: var(--muted, #667); }
-  body.fs-l .view, body.fs-l .modal, body.fs-l .toast { zoom: 1.15; }
-  body.fs-xl .view, body.fs-xl .modal, body.fs-xl .toast { zoom: 1.3; }
+  body.fs-l .view, body.fs-l .modal > *, body.fs-l .toast { zoom: 1.15; }
+  body.fs-xl .view, body.fs-xl .modal > *, body.fs-xl .toast { zoom: 1.3; }
+  @media (max-width: 640px) { body .modal-bg { padding: 12px 12px 76px; align-items: flex-start; } body .modal-bg .modal { max-height: 100%; } }
   #font-size { width: auto; flex: 0 0 auto; min-height: 0; padding: 4px 6px; font-size: 12px; border-radius: 8px; color: #1b2430; background: #fff; border: 0; margin-right: 8px; }
   header .user { display: flex; align-items: center; white-space: nowrap; }
   @media (max-width: 640px) { #user-email { max-width: 90px; overflow: hidden; text-overflow: ellipsis; display: inline-block; } header .brand { white-space: nowrap; } header .brand small:first-of-type { display: none; } #font-size { margin-right: 6px; } }
@@ -168,7 +169,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01p</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01q</small></div>
   <div class="user"><select id="font-size" title="文字の大きさ"><option value="">文字：標準</option><option value="l">文字：大</option><option value="xl">文字：特大</option></select><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
