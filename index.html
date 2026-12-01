@@ -114,6 +114,7 @@
   .toast.show { opacity: 1; }
 
   /* modal */
+  body.no-price .price-only { display: none !important; }
   .photo-thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
   .photo-thumbs .th { position: relative; width: 84px; height: 84px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: #f4f6f8; }
   .photo-thumbs .th img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -153,7 +154,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01d</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01e</small></div>
   <div class="user"><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -196,7 +197,7 @@
       <div class="stat"><div class="v" id="st-total">–</div><div class="k">総在庫数</div></div>
       <div class="stat"><div class="v" id="st-low" style="color:var(--warn)">–</div><div class="k">発注点以下</div></div>
       <div class="stat"><div class="v" id="st-today">–</div><div class="k">本日の入出庫件数</div></div>
-      <div class="stat"><div class="v" id="st-value">–</div><div class="k">在庫金額（単価登録分）</div></div>
+      <div class="stat price-only"><div class="v" id="st-value">–</div><div class="k">在庫金額（単価登録分）</div></div>
     </div>
     <div class="card">
       <div class="row" style="margin-bottom:10px">
@@ -389,7 +390,7 @@
           <label class="f">伝票番号・注文番号</label>
           <input type="text" id="e-ref" placeholder="任意">
         </div>
-        <div id="e-price-wrap">
+        <div id="e-price-wrap" class="price-only">
           <label class="f" id="e-price-label">仕入単価（円・任意）</label>
           <input type="number" id="e-price" inputmode="decimal" min="0" step="0.01" placeholder="マスタの単価を使う">
         </div>
@@ -474,7 +475,7 @@
       </div>
       <div class="tbl-wrap">
         <table id="products-table">
-          <thead><tr><th></th><th>型番</th><th>品名</th><th>区分</th><th class="hide-sm">構成</th><th class="hide-sm">カテゴリ</th><th class="num hide-sm">単価</th><th class="num hide-sm">発注点</th><th>状態</th><th></th></tr></thead>
+          <thead><tr><th></th><th>型番</th><th>品名</th><th>区分</th><th class="hide-sm">構成</th><th class="hide-sm">カテゴリ</th><th class="num hide-sm price-only">単価</th><th class="num hide-sm">発注点</th><th>状態</th><th></th></tr></thead>
           <tbody></tbody>
         </table>
       </div>
@@ -567,7 +568,7 @@
       <div><label class="f">カテゴリ（例：Bluetooth / 無線 / 有線 / 部品 / アクセサリ）</label><input type="text" id="p-cat" list="cat-list" placeholder="一覧から選ぶか入力"><datalist id="cat-list"></datalist></div>
       <div><label class="f">単位</label><input type="text" id="p-unit" value="台"></div>
       <div><label class="f">発注点（これ以下で警告）</label><input type="number" id="p-reorder" value="0" min="0"></div>
-      <div><label class="f">仕入単価（円・任意・在庫金額の計算用）</label><input type="number" id="p-price" inputmode="decimal" min="0" step="0.01" placeholder="未設定"></div>
+      <div class="price-only"><label class="f">仕入単価（円・任意・在庫金額の計算用）</label><input type="number" id="p-price" inputmode="decimal" min="0" step="0.01" placeholder="未設定"></div>
     </div>
     <div style="margin-top:10px"><label class="f">音声入力の呼び名（任意・カンマ区切り。例：ベクサ, ヘッドセット）</label><input type="text" id="p-yomi" placeholder="声で言うときの名前"></div>
     <div style="margin-top:10px"><label class="f">製品写真（任意・1枚。一覧に小さく表示されます）</label>
@@ -647,7 +648,8 @@ var STAFF_DOMAIN = '@miki-kk.jp';
 
 var sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 var $ = function(id) { return document.getElementById(id); };
-var state = { products: [], partners: [], stock: [], tx: [], bom: [], user: null, entryType: 'in', pendingEmail: '' };
+var state = { products: [], partners: [], stock: [], tx: [], bom: [], user: null, entryType: 'in', pendingEmail: '', canPrice: false };
+document.body.classList.add('no-price'); // 確認が取れるまでは単価・金額を出さない
 var TYPE_LABEL = { in: '入庫', out: '出庫', adjust: '調整', build: '組立' };
 var ORIGIN_LABEL = { build: '組立', unbuild: '分解', kit: 'セット' };
 var KIND_LABEL = { customer: '出庫先', supplier: '入庫元', both: '両方' };
@@ -736,8 +738,13 @@ function loadAll() {
     sb.from('inv_partners').select('*').order('name'),
     fetchAll(function() { return sb.from('inv_stock').select('*').order('code'); }),
     fetchAll(function() { return sb.from('inv_transactions').select('*').order('tx_date', { ascending: false }).order('id', { ascending: false }); }, 5000),
-    sb.from('inv_bom').select('*')
+    sb.from('inv_bom').select('*'),
+    sb.from('inv_price_viewers').select('email')
   ]).then(function(r) {
+    // 単価・金額を見られる人か（一覧を読めなかったときは見せない）
+    var pv = r.pop(), me = String((state.user || {}).email || '').toLowerCase();
+    state.canPrice = !pv.error && !!me && (pv.data || []).some(function(x) { return x.email === me; });
+    document.body.classList.toggle('no-price', !state.canPrice);
     var err = r.find(function(x) { return x.error; });
     if (err) { toast('読み込みエラー: ' + err.error.message); console.error(err.error); return; }
     state.products = r[0].data; state.partners = r[1].data; state.stock = r[2].data; state.tx = r[3].data; state.bom = r[4].data;
@@ -800,7 +807,7 @@ function renderStock() {
   $('st-low').textContent = active.filter(function(s) { return s.stock <= s.reorder_point; }).length;
   var t = todayStr(); $('st-today').textContent = state.tx.filter(function(x) { return x.tx_date === t; }).length;
   var val = active.filter(function(s) { return s.kind !== 'kit' && s.unit_price != null; }).reduce(function(a, s) { return a + s.stock * Number(s.unit_price); }, 0);
-  $('st-value').textContent = yen(val);
+  $('st-value').textContent = state.canPrice ? yen(val) : '';
 }
 
 // ───────────────────────── 入出庫登録 ─────────────────────────
@@ -846,8 +853,8 @@ function updateProductInfo() {
   if (p) {
     info = (p.kind === 'kit' ? '出荷可能数: ' : '現在庫: ') + stockOf(p.id) + ' ' + p.unit + (p.category ? '　カテゴリ: ' + p.category : '') + (p.active ? '' : '　※廃番');
     if (p.kind !== 'item') info += '　[' + PKIND_LABEL[p.kind] + '] 構成: ' + (bomText(p.id) || '未登録');
-    if (priceOf(p) != null) info += '　単価: ' + yen(priceOf(p));
-    $('e-price').placeholder = state.entryType === 'out' ? '任意（納品書の販売単価）' : (priceOf(p) != null ? 'マスタ単価 ' + yen(priceOf(p)) : '任意');
+    if (state.canPrice && priceOf(p) != null) info += '　単価: ' + yen(priceOf(p));
+    $('e-price').placeholder = state.entryType === 'out' ? '任意（納品書の販売単価）' : (state.canPrice && priceOf(p) != null ? 'マスタ単価 ' + yen(priceOf(p)) : '任意');
     if (p.kind === 'assembly' && s && s.buildable != null) info += '　部品から組立可: ' + s.buildable;
   }
   $('e-product-info').textContent = info;
@@ -1446,7 +1453,7 @@ function renderFormMap(news) {
   if (!sus.length) { el.innerHTML = ''; el.classList.add('hidden'); return 0; }
   el.innerHTML = '<div class="msg err" style="display:block">型番ちがいの可能性がある品が ' + sus.length + ' 件あります。登録済みの製品と同じものか、1件ずつ選んでください（選ぶまで取り込めません）。</div><div class="tbl-wrap" style="max-height:40vh"><table><thead><tr><th>表の品名</th><th>どうするか</th></tr></thead><tbody>' +
     sus.map(function(n) {
-      return '<tr><td style="white-space:normal"><strong>' + esc(n._label) + '</strong><div class="muted" style="font-size:11px">' + n._page + 'ページ' + (n.unit_price != null ? '　単価 ' + yen(n.unit_price) : '') + '</div></td><td><select data-fk="' + esc(n._key) + '" style="min-width:220px"><option value="">選んでください</option>' +
+      return '<tr><td style="white-space:normal"><strong>' + esc(n._label) + '</strong><div class="muted" style="font-size:11px">' + n._page + 'ページ' + (state.canPrice && n.unit_price != null ? '　単価 ' + yen(n.unit_price) : '') + '</div></td><td><select data-fk="' + esc(n._key) + '" style="min-width:220px"><option value="">選んでください</option>' +
         n._similar.map(function(p) { return '<option value="' + p.id + '">登録済みの「' + esc(p.code + (p.name !== p.code ? ' ' + p.name : '')) + '」（在庫 ' + stockOf(p.id) + '）と同じ → 型番を「' + esc(n.code) + '」に直す</option>'; }).join('') +
         '<option value="new">別の品 → 新しく登録する</option></select></td></tr>';
     }).join('') + '</tbody></table></div>';
@@ -1763,7 +1770,7 @@ function renderHistory() {
 function renderProducts() {
   var tb = $('products-table').querySelector('tbody');
   tb.innerHTML = state.products.map(function(p) {
-    return '<tr><td>' + (p.photo ? '<img class="pthumb" data-pphoto="' + p.id + '" alt="">' : '') + '</td><td><strong>' + esc(p.code) + '</strong></td><td>' + esc(p.name) + '</td><td>' + (p.kind === 'item' ? '<span class="muted">単品</span>' : '<span class="pill kind">' + PKIND_LABEL[p.kind] + '</span>') + '</td><td class="hide-sm muted">' + esc(bomText(p.id)) + '</td><td class="hide-sm">' + esc(p.category) + '</td><td class="num hide-sm">' + yen(p.unit_price) + '</td><td class="num hide-sm">' + p.reorder_point + '</td>' +
+    return '<tr><td>' + (p.photo ? '<img class="pthumb" data-pphoto="' + p.id + '" alt="">' : '') + '</td><td><strong>' + esc(p.code) + '</strong></td><td>' + esc(p.name) + '</td><td>' + (p.kind === 'item' ? '<span class="muted">単品</span>' : '<span class="pill kind">' + PKIND_LABEL[p.kind] + '</span>') + '</td><td class="hide-sm muted">' + esc(bomText(p.id)) + '</td><td class="hide-sm">' + esc(p.category) + '</td><td class="num hide-sm price-only">' + yen(p.unit_price) + '</td><td class="num hide-sm">' + p.reorder_point + '</td>' +
       '<td>' + (p.active ? '<span class="pill in">取扱中</span>' : '<span class="pill gray">廃番</span>') + '</td><td><button class="btn sm" data-edit="' + p.id + '">編集</button></td></tr>';
   }).join('') || '<tr><td colspan="10" class="muted">製品が登録されていません。</td></tr>';
   tb.querySelectorAll('[data-edit]').forEach(function(b) { b.addEventListener('click', function() { openProduct(productById(+b.getAttribute('data-edit'))); }); });
@@ -1910,7 +1917,8 @@ function sheetProducts() { return state.products.map(function(p) { return { '型
 function sheetBom() { return state.bom.map(function(b) { var p = productById(b.parent_id) || {}, c = productById(b.child_id) || {}; return { '親型番': p.code || '', '親品名': p.name || '', '子型番': c.code || '', '子品名': c.name || '', '数量': b.qty }; }); }
 function sheetPartners() { return state.partners.map(function(p) { return { '名称': p.name, '区分': KIND_LABEL[p.kind], '備考': p.note, '状態': p.active ? '有効' : '無効' }; }); }
 function download(wb, name) { XLSX.writeFile(wb, name + '_' + todayStr().replace(/-/g, '') + '.xlsx'); }
-function wbOf(sheets) { var wb = XLSX.utils.book_new(); sheets.forEach(function(s) { XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(s.rows.length ? s.rows : [{}]), s.name); }); return wb; }
+function noPriceRows(rows) { return rows.map(function(r) { var o = {}; Object.keys(r).forEach(function(k) { if (!/単価|金額/.test(k)) o[k] = r[k]; }); return o; }); }
+function wbOf(sheets) { var wb = XLSX.utils.book_new(); sheets.forEach(function(s) { if (!state.canPrice) s = { name: s.name, rows: noPriceRows(s.rows) }; XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(s.rows.length ? s.rows : [{}]), s.name); }); return wb; }
 $('x-stock').addEventListener('click', function() { download(wbOf([{ name: '在庫一覧', rows: sheetStock() }]), '在庫一覧'); });
 $('x-history').addEventListener('click', function() { download(wbOf([{ name: '入出庫履歴', rows: sheetHistory(filteredHistory()) }]), '入出庫履歴'); });
 $('x-all').addEventListener('click', function() { download(wbOf([{ name: '在庫一覧', rows: sheetStock() }, { name: '入出庫履歴', rows: sheetHistory(state.tx) }, { name: '製品マスタ', rows: sheetProducts() }, { name: '構成', rows: sheetBom() }, { name: '取引先', rows: sheetPartners() }]), '幹開発_在庫データ'); });
@@ -1983,7 +1991,7 @@ $('f-dn').addEventListener('change', function() {
         if (dup) { skipped++; log.push('　' + it.code + ' × ' + it.qty + '　→ 伝票 ' + nt.ref + ' で登録済みのためスキップ'); return; }
         if (!p) newProducts[it.code] = 1;
         recs.push({ ref: nt.ref, date: nt.date, customer: nt.customer, partner_id: pa ? pa.id : null, code: it.code, product: p || null, qty: it.qty, unit_price: it.unit_price, note: [nt.tekiyo, it.memo].filter(Boolean).join(' ') });
-        log.push('　' + it.code + (it.raw !== it.code ? '（納品書表記: ' + it.raw + '）' : '') + ' × ' + it.qty + (it.unit_price != null ? '　@' + yen(it.unit_price) : '') + (p ? (p.kind === 'kit' ? '　（セット：部品を自動出庫）' : '') : '　（製品マスタにない型番 → 下の表で登録先を確認）'));
+        log.push('　' + it.code + (it.raw !== it.code ? '（納品書表記: ' + it.raw + '）' : '') + ' × ' + it.qty + (state.canPrice && it.unit_price != null ? '　@' + yen(it.unit_price) : '') + (p ? (p.kind === 'kit' ? '　（セット：部品を自動出庫）' : '') : '　（製品マスタにない型番 → 下の表で登録先を確認）'));
       });
     });
     var np = Object.keys(newProducts), npa = Object.keys(newPartners);
