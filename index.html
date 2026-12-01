@@ -169,7 +169,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01r</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01s</small></div>
   <div class="user"><select id="font-size" title="文字の大きさ"><option value="">文字：標準</option><option value="l">文字：大</option><option value="xl">文字：特大</option></select><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -1529,9 +1529,13 @@ $('tform-pass').addEventListener('keydown', function(e) { if (e.key === 'Enter')
 var DISPOSAL_SUFFIX = '【廃棄】';
 function nfkc(s) { s = String(s == null ? '' : s); return s.normalize ? s.normalize('NFKC') : s; }
 function normLabel(s) { return nfkc(s).replace(/\s+/g, '').toLowerCase(); }
-function deriveCode(label) {
+function deriveCode(label, finished) {
   var t = nfkc(label).replace(/\s+/g, ' ').trim();
   var m = t.match(/^([A-Za-z]{2,5}-[A-Za-z0-9]*\d[A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)/);
+  // 型番として切り出すのは、型番のすぐ後ろが「終わり・空白・かっこ」のときだけ。
+  // 「SSW-1010/1090 新クリップ…」「SSW-1090MG用クリップ部品」のように型番に文字が続く品は、その機種の部品などで別の品なので、品名全体を型番にする
+  // 完成品のページでは「SSC-1135変換ケーブル(…)」のように型番に品名がじかに続く書き方があるので、そこだけは型番として切り出す
+  if (m) { var nx = t.charAt(m[1].length); if (nx && !/[\s(\[【]/.test(nx) && (!finished || /[\/,、&・+用]/.test(nx))) m = null; }
   if (!m) return { code: t, name: t, derived: false };
   var rest = t.slice(m[1].length).trim().replace(/^[(]\s*(.*?)\s*[)]$/, '$1').trim();
   return { code: m[1], name: rest || m[1], derived: true };
@@ -1599,7 +1603,7 @@ function matchTakeForm(form) {
     row.split = !row.isHead && !!row.head && Object.keys(heads[k]).length > 1;
     row.ctx = row.split ? row.head + '／' + row.plain : row.plain;
     if (!row.isHead && !row.split) keepPlain[k] = 1;
-    row.d = deriveCode(row.ctx); if (row.d.derived) { var sk = (row.page.disposal ? 'D|' : '') + normLabel(row.d.code); (seen[sk] = seen[sk] || {})[normLabel(row.ctx)] = 1; }
+    row.d = deriveCode(row.ctx, /完成品/.test(row.page.category || '')); if (row.d.derived) { var sk = (row.page.disposal ? 'D|' : '') + normLabel(row.d.code); (seen[sk] = seen[sk] || {})[normLabel(row.ctx)] = 1; }
   });
   var news = {}, taken = {};
   form.rows.forEach(function(row) {
@@ -1626,7 +1630,9 @@ function matchTakeForm(form) {
 function simScore(n, p) {
   var a = normLabel(n.code + ' ' + n.name), b = normLabel(p.code + ' ' + p.name), s = 0;
   var ca = normLabel(n.code), cb = normLabel(p.code);
-  if (ca.length >= 5 && cb.length >= 5 && (ca.indexOf(cb) >= 0 || cb.indexOf(ca) >= 0)) s += 3;
+  // 「SSW-1120用ケース」「SSW-1010/1090 …」のように、登録済みの型番に「用」や「/」が続く品は、その機種の部品なので「同じ品かも」とは見なさない
+  var partOf = ca.indexOf(cb) === 0 && /^[用\/]/.test(ca.slice(cb.length));
+  if (!partOf && ca.length >= 5 && cb.length >= 5 && (ca.indexOf(cb) >= 0 || cb.indexOf(ca) >= 0)) s += 3;
   var da = a.match(/\d{4,}/g) || [], db = b.match(/\d{4,}/g) || [];
   if (da.some(function(x) { return db.indexOf(x) >= 0; })) s += 2;
   var hit = false; (a.match(/[^\x00-\x7f]{4,}/g) || []).forEach(function(r) { for (var i = 0; i + 4 <= r.length; i++) { if (b.indexOf(r.substr(i, 4)) >= 0) hit = true; } });
