@@ -168,7 +168,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01o</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01p</small></div>
   <div class="user"><select id="font-size" title="文字の大きさ"><option value="">文字：標準</option><option value="l">文字：大</option><option value="xl">文字：特大</option></select><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -828,10 +828,15 @@ function attachSuggest(inputId, getList) {
   }
   inp.addEventListener('input', function(e) { if (e.isTrusted === false && box.classList.contains('hidden')) return; render(); });
   inp.addEventListener('focus', function() { if (inp.value && !resolveProduct(inp.value)) render(); });
-  inp.addEventListener('blur', function() { clearTimeout(hideT); hideT = setTimeout(close, 200); });
+  var holding = false;
+  inp.addEventListener('blur', function() { clearTimeout(hideT); hideT = setTimeout(function() { if (!holding) close(); }, 250); });
   inp.addEventListener('keydown', function(e) { if (e.key === 'Escape') close(); else if (e.key === 'Enter' && shown.length && !box.classList.contains('hidden')) { e.preventDefault(); pick(shown[0]); } });
-  // 候補を押したとき、入力欄からフォーカスが外れて候補が消える前に選ぶ
-  box.addEventListener('pointerdown', function(e) { var it = e.target.closest ? e.target.closest('.it') : null; if (!it) return; e.preventDefault(); clearTimeout(hideT); pick(shown[+it.getAttribute('data-n')]); });
+  // 候補は「押して離した」ときに選ぶ。触れただけ・スクロールでは選ばない（指で一覧を動かせるように）
+  box.addEventListener('pointerdown', function() { holding = true; clearTimeout(hideT); });
+  ['pointerup', 'pointercancel'].forEach(function(ev) { box.addEventListener(ev, function() { setTimeout(function() { holding = false; }, 400); }); });
+  box.addEventListener('click', function(e) { var it = e.target.closest ? e.target.closest('.it') : null; if (!it) return; var p = shown[+it.getAttribute('data-n')]; holding = false; if (p) pick(p); });
+  // 候補の外を押したら閉じる
+  document.addEventListener('pointerdown', function(e) { if (!box.classList.contains('hidden') && !wrap.contains(e.target)) close(); }, true);
 }
 function loadAll() {
   return Promise.all([
