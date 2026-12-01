@@ -154,7 +154,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01f</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01h</small></div>
   <div class="user"><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -262,6 +262,7 @@
           <span class="muted" id="take-photo-msg">任意・3枚まで（箱やラベルの記録用）</span>
         </div>
         <div class="photo-thumbs" id="take-photo-thumbs"></div>
+        <button type="button" id="take-same" class="btn hidden" style="margin-top:10px">前回と同じ数を入れる</button>
         <div id="take-unknown" class="hidden" style="margin-top:12px;padding:12px;border:1px solid #f1c4c4;border-radius:10px;background:#fff8f8">
           <div id="take-unknown-text" style="font-weight:700;margin-bottom:8px"></div>
           <div class="row">
@@ -290,11 +291,11 @@
         </div>
         <div class="tbl-wrap">
           <table id="take-table">
-            <thead><tr><th>型番</th><th class="hide-sm">品名</th><th class="num">帳簿</th><th class="num">数えた数</th><th class="num">差</th><th></th></tr></thead>
+            <thead><tr><th>型番</th><th class="hide-sm">品名</th><th class="num">前回</th><th class="num">帳簿</th><th class="num">数えた数</th><th class="num">差</th><th></th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
-        <div class="muted" style="margin-top:8px">「帳簿」は今このサイトに登録されている在庫数です。行の「内訳」で入力の取り消しができます。</div>
+        <div class="muted" style="margin-top:8px">「前回」は前回の棚卸で数えた数、「帳簿」は今このサイトに登録されている在庫数です。「同じ」を押すと、前回と同じ数がそのまま入ります。行の「内訳」で入力の取り消しができます。</div>
         <div id="take-memo-wrap" class="hidden" style="margin-top:14px">
           <h2 style="margin-bottom:6px">登録しなかった品（在庫には入りません）</h2>
           <div class="tbl-wrap" style="max-height:30vh">
@@ -330,6 +331,7 @@
         <div class="muted" style="margin-bottom:8px">表にある品を製品マスタに登録します（登録済みのものはそのまま）。メーカー名は製品の備考に入れ、取引先（入庫元）にも登録します。登録済みの製品で仕入単価が空のものには、表の単価を入れます。棚卸の進行中は、表の数量を「数えた数」として取り込むこともできます。在庫が変わるのは「確定」を押したときです。</div>
         <input type="file" id="tf-file" accept=".xlsx,.xlsm,.xls" style="max-width:100%">
         <label style="display:flex;align-items:center;gap:6px;margin-top:8px"><input type="checkbox" id="tf-qty"> 数量も「数えた数」として取り込む（進行中の棚卸があるときだけ）</label>
+        <label style="display:flex;align-items:center;gap:6px;margin-top:6px"><input type="checkbox" id="tf-prev"> この表を「前回の棚卸」として記録する（在庫は変えません。棚卸の入力で「前回と同じ」が使えるようになります）</label>
         <div id="tf-log" class="import-log hidden" style="margin-top:8px"></div>
         <div id="tf-map" class="hidden" style="margin-top:8px"></div>
         <button id="tf-run" class="btn primary hidden" style="margin-top:8px">この内容で取り込む</button>
@@ -710,6 +712,7 @@ function verifyCode() {
     enter(res.data.session);
   });
 }
+sb.auth.onAuthStateChange(function(ev) { if (ev === 'SIGNED_OUT' && state.user) { state.user = null; setTimeout(function() { location.reload(); }, 300); } });
 $('logout-btn').addEventListener('click', function() { sb.auth.signOut().then(function() { location.reload(); }); });
 
 function enter(session) {
@@ -740,6 +743,18 @@ function fetchAll(make, max) {
     });
   }
   return step(0);
+}
+function isAuthErr(e) { return !!e && (e.code === '42501' || e.code === 'PGRST301' || e.code === 'PGRST303' || /permission denied|JWT/i.test(e.message || '')); }
+function withAuthRetry(run) {
+  return run().then(function(res) {
+    if (!res || !isAuthErr(res.error)) return res;
+    return sb.auth.getSession().then(function(s) {
+      if (s.data && s.data.session) return run(); // ログインは生きている：送信時だけ認証が外れたので、もう一度送る
+      res.error = { message: 'ログインが切れています。ページを読み込み直して、もう一度ログインしてください。', code: res.error.code, loggedOut: true };
+      setTimeout(function() { location.reload(); }, 2500);
+      return res;
+    });
+  });
 }
 function loadAll() {
   return Promise.all([
@@ -950,13 +965,13 @@ $('entry-submit').addEventListener('click', function() {
   var q, label;
   if (state.entryType === 'build') {
     var un = $('e-unbuild').checked; label = un ? '分解' : '組立';
-    q = sb.rpc('inv_build', { p_product_id: p.id, p_qty: qty, p_date: date, p_note: note, p_unbuild: un }).then(function(res) {
+    q = withAuthRetry(function() { return sb.rpc('inv_build', { p_product_id: p.id, p_qty: qty, p_date: date, p_note: note, p_unbuild: un }); }).then(function(res) {
       if (res.error || !pendingPhotos.length) return res;
       return sb.from('inv_transactions').select('id').eq('product_id', p.id).order('id', { ascending: false }).limit(1).then(function(r) { return uploadPhotosFor(r.data && r.data[0] ? r.data[0].id : null).then(function() { return res; }); });
     });
   } else if (state.entryType === 'out' && p.kind === 'kit') {
     label = 'セット出庫';
-    q = sb.rpc('inv_kit_out', { p_product_id: p.id, p_qty: qty, p_date: date, p_partner_id: partner, p_ref_no: ref, p_note: note }).then(function(res) {
+    q = withAuthRetry(function() { return sb.rpc('inv_kit_out', { p_product_id: p.id, p_qty: qty, p_date: date, p_partner_id: partner, p_ref_no: ref, p_note: note }); }).then(function(res) {
       // セット自身の出庫行にシリアルを付ける（RPC はグループIDを返す）
       if (res.error || !res.data) return res;
       var upd = serial ? sb.from('inv_transactions').update({ serial_no: serial }).eq('group_id', res.data).eq('product_id', p.id) : Promise.resolve();
@@ -966,7 +981,7 @@ $('entry-submit').addEventListener('click', function() {
     label = TYPE_LABEL[state.entryType];
     var pv = $('e-price').value !== '' ? Number($('e-price').value) : null;
     var price = state.entryType === 'in' ? pv : null, sprice = state.entryType === 'out' ? pv : null;
-    q = sb.from('inv_transactions').insert({ tx_date: date, type: state.entryType, product_id: p.id, partner_id: partner, qty: qty, ref_no: ref, note: note, unit_price: price, sales_price: sprice, serial_no: serial }).select('id').then(function(res) {
+    q = withAuthRetry(function() { return sb.from('inv_transactions').insert({ tx_date: date, type: state.entryType, product_id: p.id, partner_id: partner, qty: qty, ref_no: ref, note: note, unit_price: price, sales_price: sprice, serial_no: serial }).select('id'); }).then(function(res) {
       if (res.error || !pendingPhotos.length) return res;
       return uploadPhotosFor(res.data && res.data[0] ? res.data[0].id : null).then(function() { return res; }).catch(function(e) { toast('登録はできましたが写真の保存に失敗: ' + (e.message || e)); return res; });
     });
@@ -1053,14 +1068,14 @@ function applyVoice(alts) {
 
 // ───────────────────────── 棚卸 ─────────────────────────
 // 数えた数を見つけるたびに入力（inv_stocktake_counts に1行ずつ）→ 確定で「数えた合計 − 帳簿在庫」を調整として登録（RPC inv_stocktake_commit）
-state.takes = []; state.take = null; state.counts = []; state.takeErr = ''; state.takePhotoMap = {};
+state.takes = []; state.take = null; state.counts = []; state.takeErr = ''; state.takePhotoMap = {}; state.prev = { take: null, totals: {} };
 var takePending = null; // 新規登録して数える：製品保存後に追加する { code, qty, place }
-var TAKE_STATUS = { open: '進行中', done: '確定済み', cancelled: '中止' };
+var TAKE_STATUS = { open: '進行中', done: '確定済み', cancelled: '中止' }, PREV_NOTE = '前回の記録（表から。在庫には反映していません）';
 function loadTake() {
   return sb.from('inv_stocktakes').select('*').order('id', { ascending: false }).limit(50).then(function(r) {
     if (r.error) { state.takeErr = r.error.message; state.takes = []; state.take = null; state.counts = []; renderTake(); return; }
     state.takeErr = ''; state.takes = r.data; state.take = r.data.find(function(x) { return x.status === 'open'; }) || null;
-    loadTakePhotoMap();
+    loadTakePhotoMap(); loadTakePrev();
     if (!state.take) { state.counts = []; renderTake(); return; }
     var tid = state.take.id;
     return fetchAll(function() { return sb.from('inv_stocktake_counts').select('*').eq('stocktake_id', tid).order('id', { ascending: false }); }).then(function(c) {
@@ -1083,6 +1098,16 @@ function loadTakePhotoMap() {
     state.takePhotoMap = m; renderStock();
   });
 }
+// 前回の棚卸（いちばん新しい確定済み、または表から記録した「前回の記録」）で数えた数。「前回と同じ」入力に使う
+function loadTakePrev() {
+  var last = state.takes.filter(function(t) { return t.status === 'done'; })[0] || null; // takes は id の新しい順
+  if (!last) { state.prev = { take: null, totals: {} }; renderTake(); return Promise.resolve(); }
+  return fetchAll(function() { return sb.from('inv_stocktake_counts').select('id,product_id,qty').eq('stocktake_id', last.id).order('id'); }).then(function(r) {
+    var m = {}; if (!r.error) r.data.forEach(function(c) { if (c.product_id != null) m[c.product_id] = (m[c.product_id] || 0) + c.qty; });
+    state.prev = { take: last, totals: m }; renderTake();
+  });
+}
+function prevOf(pid) { var v = state.prev.totals[pid]; return v == null ? null : v; }
 function openStockPhotos(pid) {
   var e = state.takePhotoMap[pid], p = productById(pid) || {}; if (!e) return;
   $('ph-title').textContent = (p.code || '') + '　棚卸「' + e.take.name + '」の写真';
@@ -1115,7 +1140,7 @@ function renderTake() {
   // これまでの棚卸
   var past = state.takes.filter(function(x) { return x.status !== 'open'; });
   $('take-past').querySelector('tbody').innerHTML = past.length ? past.map(function(x) {
-    return '<tr><td>' + esc(x.name) + '</td><td>' + TAKE_STATUS[x.status] + '</td><td class="hide-sm">' + fmtDT(x.started_at) + ' ' + esc(String(x.started_by).split('@')[0]) + '</td><td class="hide-sm">' + fmtDT(x.closed_at) + ' ' + esc(String(x.closed_by).split('@')[0]) + '</td><td>' + (x.status === 'done' ? '<button class="btn sm" data-past="' + x.id + '">調整の履歴</button>' : '') + '</td></tr>';
+    return '<tr><td>' + esc(x.name) + '</td><td>' + (x.note === PREV_NOTE ? '前回の記録' : TAKE_STATUS[x.status]) + '</td><td class="hide-sm">' + fmtDT(x.started_at) + ' ' + esc(String(x.started_by).split('@')[0]) + '</td><td class="hide-sm">' + fmtDT(x.closed_at) + ' ' + esc(String(x.closed_by).split('@')[0]) + '</td><td>' + (x.status === 'done' && x.note !== PREV_NOTE ? '<button class="btn sm" data-past="' + x.id + '">調整の履歴</button>' : '') + '</td></tr>';
   }).join('') : '<tr><td colspan="5" class="muted">まだありません。</td></tr>';
   $('take-past').querySelectorAll('[data-past]').forEach(function(b) { b.addEventListener('click', function() { $('h-q').value = '棚卸#' + b.getAttribute('data-past'); $('h-type').value = ''; $('h-from').value = ''; $('h-to').value = ''; renderHistory(); switchView('history'); }); });
   if (!open) return;
@@ -1139,9 +1164,13 @@ function renderTake() {
   var tb = $('take-table').querySelector('tbody');
   tb.innerHTML = shown.length ? shown.map(function(r) {
     return '<tr' + (r.t ? '' : ' style="opacity:.75"') + '><td><strong>' + esc(r.p.code) + '</strong>' + (r.p.active ? '' : ' <span class="pill gray">廃番</span>') + '<span class="sub-sm only-sm">' + esc(r.p.name) + '</span></td><td class="hide-sm">' + esc(r.p.name) + '</td>' +
-      '<td class="num">' + r.book + '</td><td class="num">' + (r.t ? '<span class="stock-big">' + r.t.total + '</span>' : '<span class="muted">未</span>') + '</td><td class="num">' + (r.t ? diffHtml(r.diff) : '') + '</td>' +
-      '<td>' + (r.t ? '<button class="btn sm" data-tkd="' + r.p.id + '">内訳 ' + r.t.n + '</button>' : '<button class="btn sm" data-tkin="' + r.p.id + '">数える</button>') + '</td></tr>';
-  }).join('') : '<tr><td colspan="6" class="muted">該当する製品がありません。</td></tr>';
+      '<td class="num">' + (prevOf(r.p.id) == null ? '<span class="muted">–</span>' : prevOf(r.p.id)) + '</td><td class="num">' + r.book + '</td><td class="num">' + (r.t ? '<span class="stock-big">' + r.t.total + '</span>' : '<span class="muted">未</span>') + '</td><td class="num">' + (r.t ? diffHtml(r.diff) : '') + '</td>' +
+      '<td>' + (r.t ? '<button class="btn sm" data-tkd="' + r.p.id + '">内訳 ' + r.t.n + '</button>' : '<button class="btn sm" data-tkin="' + r.p.id + '">数える</button>' + (prevOf(r.p.id) != null ? ' <button class="btn sm" data-tksame="' + r.p.id + '" title="前回と同じ数（' + prevOf(r.p.id) + '）を入れる">同じ</button>' : '')) + '</td></tr>';
+  }).join('') : '<tr><td colspan="7" class="muted">該当する製品がありません。</td></tr>';
+  tb.querySelectorAll('[data-tksame]').forEach(function(b) { b.addEventListener('click', function() {
+    var pid = +b.getAttribute('data-tksame'), p = productById(pid), v = prevOf(pid); if (!p || v == null || !state.take) return;
+    b.disabled = true; takeInsert({ stocktake_id: state.take.id, product_id: pid, qty: v, place: $('take-place').value.trim() }, p.code);
+  }); });
   tb.querySelectorAll('[data-tkd]').forEach(function(b) { b.addEventListener('click', function() { openTakeDetail(+b.getAttribute('data-tkd')); }); });
   tb.querySelectorAll('[data-tkin]').forEach(function(b) { b.addEventListener('click', function() { takePick(+b.getAttribute('data-tkin')); }); });
   // 登録しなかった品
@@ -1156,13 +1185,16 @@ function renderTake() {
 }
 function updateTakeInfo() {
   var p = resolveProduct($('take-product').value), info = '';
-  if (p) { var t = takeTotals()[p.id]; info = '帳簿の在庫: ' + stockOf(p.id) + ' ' + p.unit + '　これまでに数えた合計: ' + (t ? t.total + '（' + t.n + '回）' : 'まだなし'); }
+  var pv = p ? prevOf(p.id) : null;
+  if (p) { var t = takeTotals()[p.id]; info = (pv != null ? '前回: ' + pv + '　' : '') + '帳簿の在庫: ' + stockOf(p.id) + ' ' + p.unit + '　これまでに数えた合計: ' + (t ? t.total + '（' + t.n + '回）' : 'まだなし'); }
   $('take-product-info').textContent = info;
+  $('take-same').classList.toggle('hidden', pv == null); if (pv != null) $('take-same').textContent = '前回と同じ数（' + pv + '）を入れる';
 }
 function takePick(pid) { var p = productById(pid); if (!p) return; $('take-product').value = p.code + ' ' + p.name; $('take-unknown').classList.add('hidden'); updateTakeInfo(); window.scrollTo(0, 0); $('take-qty').focus(); }
 ['take-q', 'take-filter'].forEach(function(id) { $(id).addEventListener('input', renderTake); $(id).addEventListener('change', renderTake); });
 $('take-product').addEventListener('input', function() { $('take-unknown').classList.add('hidden'); updateTakeInfo(); });
 $('take-product').addEventListener('change', updateTakeInfo);
+$('take-same').addEventListener('click', function() { var p = resolveProduct($('take-product').value), v = p ? prevOf(p.id) : null; if (v != null) { $('take-qty').value = v; $('take-qty').focus(); } });
 $('take-minus').addEventListener('click', function() { var v = (parseInt($('take-qty').value || '0', 10) || 0) - 1; $('take-qty').value = v < 0 ? 0 : v; });
 $('take-plus').addEventListener('click', function() { $('take-qty').value = (parseInt($('take-qty').value || '0', 10) || 0) + 1; });
 $('take-qty').addEventListener('keydown', function(e) { if (e.key === 'Enter') { e.preventDefault(); $('take-add').click(); } });
@@ -1213,7 +1245,7 @@ function bindTakePhotoBtns(root) { root.querySelectorAll('[data-tkph]').forEach(
 function takeReadQty() { var v = $('take-qty').value.trim(); if (v === '' || !/^\d+$/.test(v)) return null; return parseInt(v, 10); }
 function takeInsert(rec, label) {
   setBusy('take-add', true, '追加中...');
-  return sb.from('inv_stocktake_counts').insert(rec).select().then(function(r) {
+  return withAuthRetry(function() { return sb.from('inv_stocktake_counts').insert(rec).select(); }).then(function(r) {
     if (r.error || !takePhotos.length) return r;
     return uploadTakePhotos(r.data && r.data[0] ? r.data[0].id : null).then(function() { return r; }).catch(function(e) { toast('数は追加できましたが、写真の保存に失敗しました: ' + (e.message || e)); return r; });
   }).then(function(r) {
@@ -1336,7 +1368,7 @@ $('take-cancel').addEventListener('click', function() {
 });
 $('take-export').addEventListener('click', function() {
   var tot = takeTotals();
-  var sum = takeTargets().map(function(p) { var t = tot[p.id], book = stockOf(p.id); return { '型番': p.code, '品名': p.name, 'カテゴリ': p.category, '帳簿在庫': book, '数えた数': t ? t.total : '', '差': t ? t.total - book : '', '入力回数': t ? t.n : 0, '状態': t ? '数えた' : '未' }; });
+  var sum = takeTargets().map(function(p) { var t = tot[p.id], book = stockOf(p.id); return { '型番': p.code, '品名': p.name, 'カテゴリ': p.category, '前回': prevOf(p.id) == null ? '' : prevOf(p.id), '帳簿在庫': book, '数えた数': t ? t.total : '', '差': t ? t.total - book : '', '入力回数': t ? t.n : 0, '状態': t ? '数えた' : '未' }; });
   var det = state.counts.slice().reverse().map(function(c) { var p = c.product_id ? productById(c.product_id) || {} : {}; return { '入力日時': fmtDT(c.created_at), '型番': c.product_id ? p.code : '', '品名': c.product_id ? p.name : '', '登録なしの名前': c.memo_code, '数': c.qty, '場所・メモ': c.place, '写真枚数': (c.photos || []).length, '入力者': c.created_by }; });
   download(wbOf([{ name: '棚卸表', rows: sum }, { name: '入力明細', rows: det }]), '棚卸表');
 });
@@ -1514,7 +1546,7 @@ function previewTakeForm() {
   var f = $('tf-file').files[0]; $('tf-run').classList.add('hidden'); pendingForm = null; $('tf-map').innerHTML = ''; $('tf-map').classList.add('hidden'); if (!f) { $('tf-log').classList.add('hidden'); return; }
   readWorkbook(f).then(function(wb) {
     var form = parseTakeForm(wb); if (form.err) { formLog('tf-log', [form.err]); return; }
-    var news = matchTakeForm(form), withQty = $('tf-qty').checked && !!state.take;
+    var news = matchTakeForm(form), withQty = $('tf-qty').checked && !!state.take, asPrev = $('tf-prev').checked;
     var matched = form.rows.filter(function(r) { return r.product; }).length;
     var qrows = form.rows.filter(function(r) { return r.qty != null; }), bad = qrows.filter(function(r) { return !qtyOk(r.qty); }), noval = form.rows.filter(function(r) { return r.qtyNoValue; });
     var kits = form.rows.filter(function(r) { return r.product && r.product.kind === 'kit'; });
@@ -1533,19 +1565,21 @@ function previewTakeForm() {
       var prev = state.counts.filter(function(c) { return /^棚卸表 /.test(c.place); }).length;
       if (prev) L.push('※ この棚卸には、すでに表から取り込んだ入力が ' + prev + ' 件あります。取り込むと、その ' + prev + ' 件を今回の内容に置き換えます（手で入力した分は残ります）。');
     }
+    if (asPrev) L.push('・「前回の棚卸」として記録する：数量のある ' + qrows.filter(function(r) { return qtyOk(r.qty); }).length + ' 行（在庫は変わりません）' + (state.prev.take ? '\n　今の「前回」は「' + state.prev.take.name + '」です。記録すると、こちらが新しい「前回」になります。' : ''));
     var mk = planMakers(form);
     if (mk.partners.length) L.push('・メーカーを取引先（入庫元）に登録：' + mk.partners.length + ' 社\n　' + mk.partners.map(function(p) { return p.name; }).join('、'));
     if (mk.nProducts) L.push('・登録済みの製品の備考にメーカー名を入れる：' + mk.nProducts + ' 件');
     if (mk.nPrices) L.push('・単価が空の登録済み製品に、表の単価を入れる：' + mk.nPrices + ' 件');
     if (form.skipped.length) L.push('・登録がなく、数量・単価・メーカー名もすべて空のため、自動では登録しない行：' + form.skipped.length + ' 行（区分の見出しでなく製品なら、「製品」タブで同じ名前で登録してください）\n　' + form.skipped.join('、'));
-    var any = news.length || withQty || mk.partners.length || mk.nProducts || mk.nPrices;
+    var any = news.length || withQty || asPrev || mk.partners.length || mk.nProducts || mk.nPrices;
     if (!any) L.push('新しく登録するものはありません。');
     formLog('tf-log', L);
-    if (any) { pendingForm = { file: f, withQty: withQty, decisions: {} }; $('tf-run').classList.remove('hidden'); renderFormMap(news); updateFormRun(); }
+    if (any) { pendingForm = { file: f, withQty: withQty, asPrev: asPrev, decisions: {} }; $('tf-run').classList.remove('hidden'); renderFormMap(news); updateFormRun(); }
   }).catch(function(e) { formLog('tf-log', ['読み取れませんでした: ' + (e.message || e)]); });
 }
 $('tf-file').addEventListener('change', previewTakeForm);
 $('tf-qty').addEventListener('change', previewTakeForm);
+$('tf-prev').addEventListener('change', previewTakeForm);
 $('tf-run').addEventListener('click', function() {
   if (!pendingForm) return;
   var pf = pendingForm, done = [];
@@ -1579,6 +1613,19 @@ $('tf-run').addEventListener('click', function() {
         if (mk.nProducts) done.push('製品 ' + mk.nProducts + ' 件の備考にメーカー名を入れました。');
       });
     }).then(function() {
+      // 「前回の棚卸」として記録：確定済み扱いの棚卸を1件作り、表の数量を入れる。在庫の調整は作らない
+      if (!pf.asPrev) return null;
+      return loadAll().then(function() {
+        matchTakeForm(form);
+        var rows = form.rows.filter(function(r) { return r.product && r.product.kind !== 'kit' && qtyOk(r.qty); });
+        if (!rows.length) { done.push('「前回の棚卸」として記録できる数量がありませんでした。'); return null; }
+        var nm = '前回の棚卸（' + pf.file.name.replace(/\.xls[xm]?$/i, '') + '）';
+        return sb.from('inv_stocktakes').insert({ name: nm, status: 'done', note: PREV_NOTE, closed_by: state.user.email, closed_at: new Date().toISOString() }).select().then(function(r) {
+          if (r.error) throw r.error; var sid = r.data[0].id;
+          return chunked(rows.map(function(x) { return { stocktake_id: sid, product_id: x.product.id, qty: x.qty, place: '棚卸表 ' + x.page.no + 'ページ' }; }), 200, function(part) { return sb.from('inv_stocktake_counts').insert(part); });
+        }).then(function() { done.push('「' + nm + '」として ' + rows.length + ' 行の数量を記録しました（在庫は変えていません）。棚卸の入力で「前回と同じ」が使えます。'); });
+      });
+    }).then(function() {
       if (!pf.withQty) return null;
       return loadAll().then(function() {
         if (!state.take) throw new Error('進行中の棚卸がなくなりました。');
@@ -1591,7 +1638,7 @@ $('tf-run').addEventListener('click', function() {
       });
     });
   }).then(function() {
-    setBusy('tf-run', false, 'この内容で取り込む'); $('tf-run').classList.add('hidden'); pendingForm = null; $('tf-file').value = ''; $('tf-map').innerHTML = ''; $('tf-map').classList.add('hidden');
+    setBusy('tf-run', false, 'この内容で取り込む'); $('tf-run').classList.add('hidden'); pendingForm = null; $('tf-file').value = ''; $('tf-prev').checked = false; $('tf-map').innerHTML = ''; $('tf-map').classList.add('hidden');
     formLog('tf-log', done); toast('表を取り込みました'); return loadAll();
   }).catch(function(e) {
     setBusy('tf-run', false, 'この内容で取り込む');
