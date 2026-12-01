@@ -154,7 +154,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01e</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01f</small></div>
   <div class="user"><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -317,6 +317,14 @@
     <div class="card">
       <h2>棚卸資産の表（Excel）と連携</h2>
       <div class="muted" style="margin-bottom:12px">経理用の「棚卸資産」の表（1ページ＝品名・メーカー名・数量・単価・金額の並び）をそのまま読み書きします。ファイルはこの端末のブラウザの中で処理し、送られるのは社内の在庫データベースだけです。</div>
+      <div id="tform-lock">
+        <div class="row" style="align-items:flex-end">
+          <div><label class="f">パスワード（表の読み取り・書き出しを使う人だけ）</label><input type="password" id="tform-pass" inputmode="numeric" autocomplete="off" placeholder="パスワードを入力"></div>
+          <button type="button" id="tform-unlock" class="btn primary fix">開く</button>
+        </div>
+        <div id="tform-msg" class="msg"></div>
+      </div>
+      <div id="tform-body" class="hidden">
       <div style="border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px">
         <div style="font-weight:700;margin-bottom:6px">① 表を読み取る（表 → 在庫ツール）</div>
         <div class="muted" style="margin-bottom:8px">表にある品を製品マスタに登録します（登録済みのものはそのまま）。メーカー名は製品の備考に入れ、取引先（入庫元）にも登録します。登録済みの製品で仕入単価が空のものには、表の単価を入れます。棚卸の進行中は、表の数量を「数えた数」として取り込むこともできます。在庫が変わるのは「確定」を押したときです。</div>
@@ -332,6 +340,7 @@
         <input type="file" id="tx-file" accept=".xlsx,.xlsm" style="max-width:100%">
         <div id="tx-log" class="import-log hidden" style="margin-top:8px"></div>
         <button id="tx-run" class="btn primary hidden" style="margin-top:8px">数量を書き込んだ表をダウンロード</button>
+      </div>
       </div>
     </div>
 
@@ -1361,6 +1370,19 @@ function applyTakeVoice(alts) {
 
 // ───────────────────────── 棚卸資産の表（Excel）連携 ─────────────────────────
 // 表の形：見出し行に「品名／メーカー名／数量／単価／金額」が横にページ分くり返し並ぶ。1ページ目・2ページ目…を列の並びで判定する
+// 表の読み取り・書き出しはパスワードを入れた人だけ（照合はデータベース側の関数で行い、パスワードはこのファイルに書かない）
+function unlockTakeForm() { $('tform-lock').classList.add('hidden'); $('tform-body').classList.remove('hidden'); }
+$('tform-unlock').addEventListener('click', function() {
+  var v = $('tform-pass').value; if (!v) { showMsg('tform-msg', 'パスワードを入力してください。', 'err'); return; }
+  setBusy('tform-unlock', true, '確認中...');
+  sb.rpc('inv_check_form_pass', { p: v }).then(function(r) {
+    setBusy('tform-unlock', false, '開く'); $('tform-pass').value = '';
+    if (r.error) { showMsg('tform-msg', '確認できませんでした: ' + r.error.message, 'err'); return; }
+    if (r.data !== true) { showMsg('tform-msg', 'パスワードが違います。', 'err'); return; }
+    showMsg('tform-msg', '', ''); unlockTakeForm();
+  });
+});
+$('tform-pass').addEventListener('keydown', function(e) { if (e.key === 'Enter') { e.preventDefault(); $('tform-unlock').click(); } });
 var DISPOSAL_SUFFIX = '【廃棄】';
 function nfkc(s) { s = String(s == null ? '' : s); return s.normalize ? s.normalize('NFKC') : s; }
 function normLabel(s) { return nfkc(s).replace(/\s+/g, '').toLowerCase(); }
