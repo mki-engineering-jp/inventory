@@ -153,7 +153,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01b</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01c</small></div>
   <div class="user"><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -255,6 +255,12 @@
             <input type="text" id="take-place" placeholder="例：棚A、段ボール3">
           </div>
         </div>
+        <div class="row" style="margin-top:10px">
+          <button type="button" id="take-photo-btn" class="btn fix">📷 写真を追加</button>
+          <input type="file" id="take-photo" accept="image/*" capture="environment" multiple class="hidden">
+          <span class="muted" id="take-photo-msg">任意・3枚まで（箱やラベルの記録用）</span>
+        </div>
+        <div class="photo-thumbs" id="take-photo-thumbs"></div>
         <div id="take-unknown" class="hidden" style="margin-top:12px;padding:12px;border:1px solid #f1c4c4;border-radius:10px;background:#fff8f8">
           <div id="take-unknown-text" style="font-weight:700;margin-bottom:8px"></div>
           <div class="row">
@@ -1099,7 +1105,8 @@ function renderTake() {
   var memos = state.counts.filter(function(c) { return c.product_id == null; });
   $('take-memo-wrap').classList.toggle('hidden', !memos.length);
   var mb = $('take-memo-table').querySelector('tbody');
-  mb.innerHTML = memos.map(function(c) { return '<tr><td>' + esc(c.memo_code) + '<span class="sub-sm only-sm">' + esc(c.place) + '</span></td><td class="num">' + c.qty + '</td><td class="hide-sm">' + esc(c.place) + '</td><td class="hide-sm">' + esc(String(c.created_by).split('@')[0]) + '</td><td><button class="btn sm danger" data-tkdel="' + c.id + '">取消</button></td></tr>'; }).join('');
+  mb.innerHTML = memos.map(function(c) { return '<tr><td>' + esc(c.memo_code) + '<span class="sub-sm only-sm">' + esc(c.place) + '</span></td><td class="num">' + c.qty + takePhotoBtn(c) + '</td><td class="hide-sm">' + esc(c.place) + '</td><td class="hide-sm">' + esc(String(c.created_by).split('@')[0]) + '</td><td><button class="btn sm danger" data-tkdel="' + c.id + '">取消</button></td></tr>'; }).join('');
+  bindTakePhotoBtns(mb);
   mb.querySelectorAll('[data-tkdel]').forEach(function(b) { b.addEventListener('click', function() { takeDeleteCount(+b.getAttribute('data-tkdel')); }); });
   updateTakeInfo();
   if ($('tkd-modal').classList.contains('show') && takeDetailId) openTakeDetail(takeDetailId);
@@ -1126,12 +1133,50 @@ $('take-start').addEventListener('click', function() {
     toast('棚卸を開始しました'); loadTake().then(function() { $('take-product').focus(); });
   });
 });
+// 写真（1回の入力につき3枚まで。inv-photos/take/{入力ID}/…jpg）
+var takePhotos = [];
+function renderTakePhotos() {
+  $('take-photo-thumbs').innerHTML = takePhotos.map(function(ph, i) { return '<div class="th"><img src="' + ph.url + '"><button type="button" data-rm="' + i + '" title="外す">×</button></div>'; }).join('');
+  $('take-photo-thumbs').querySelectorAll('[data-rm]').forEach(function(b) { b.addEventListener('click', function() { var i = +b.getAttribute('data-rm'); URL.revokeObjectURL(takePhotos[i].url); takePhotos.splice(i, 1); renderTakePhotos(); }); });
+  $('take-photo-msg').textContent = takePhotos.length ? takePhotos.length + ' 枚（次の「追加」に付きます）' : '任意・3枚まで（箱やラベルの記録用）';
+}
+function clearTakePhotos() { takePhotos.forEach(function(p) { URL.revokeObjectURL(p.url); }); takePhotos = []; renderTakePhotos(); }
+$('take-photo-btn').addEventListener('click', function() { if (takePhotos.length >= PHOTO_MAX) { toast('写真は最大 ' + PHOTO_MAX + ' 枚までです'); return; } $('take-photo').click(); });
+$('take-photo').addEventListener('change', function() {
+  var files = Array.prototype.slice.call(this.files).slice(0, PHOTO_MAX - takePhotos.length); this.value = '';
+  if (!files.length) return; $('take-photo-msg').textContent = '縮小中…';
+  Promise.all(files.map(shrinkImage)).then(function(blobs) { blobs.forEach(function(b) { takePhotos.push({ blob: b, url: URL.createObjectURL(b) }); }); renderTakePhotos(); }).catch(function(e) { toast(e.message); renderTakePhotos(); });
+});
+function uploadTakePhotos(countId) {
+  if (!takePhotos.length || !countId) return Promise.resolve();
+  var paths = [], chain = Promise.resolve();
+  takePhotos.forEach(function(ph, i) {
+    var path = 'take/' + countId + '/' + Date.now() + '_' + i + '.jpg';
+    chain = chain.then(function() { return sb.storage.from(PHOTO_BUCKET).upload(path, ph.blob, { contentType: 'image/jpeg', upsert: false }); }).then(function(r) { if (r.error) throw r.error; paths.push(path); });
+  });
+  return chain.then(function() { return sb.from('inv_stocktake_counts').update({ photos: paths }).eq('id', countId); }).then(function(r) { if (r.error) throw r.error; });
+}
+function openTakePhotos(c) {
+  var p = c.product_id ? productById(c.product_id) || {} : {};
+  $('tkd-modal').classList.remove('show'); takeDetailId = null;
+  $('ph-title').textContent = '棚卸 ' + (p.code || c.memo_code) + ' × ' + c.qty + (c.place ? '（' + c.place + '）' : '');
+  $('ph-body').innerHTML = '<div class="muted">読み込み中…</div>'; $('ph-modal').classList.add('show');
+  Promise.all((c.photos || []).map(function(path) { return sb.storage.from(PHOTO_BUCKET).createSignedUrl(path, 3600); })).then(function(rs) {
+    $('ph-body').innerHTML = rs.map(function(r) { return r.error || !r.data ? '<div class="muted">表示できません: ' + esc(r.error ? r.error.message : '') + '</div>' : '<a href="' + r.data.signedUrl + '" target="_blank" rel="noopener"><img src="' + r.data.signedUrl + '" loading="lazy"></a>'; }).join('') || '<div class="muted">写真はありません</div>';
+  });
+}
+function takePhotoBtn(c) { return c.photos && c.photos.length ? ' <button class="btn sm" data-tkph="' + c.id + '">📷' + c.photos.length + '</button>' : ''; }
+function bindTakePhotoBtns(root) { root.querySelectorAll('[data-tkph]').forEach(function(b) { b.addEventListener('click', function() { var c = state.counts.find(function(x) { return x.id === +b.getAttribute('data-tkph'); }); if (c) openTakePhotos(c); }); }); }
 function takeReadQty() { var v = $('take-qty').value.trim(); if (v === '' || !/^\d+$/.test(v)) return null; return parseInt(v, 10); }
 function takeInsert(rec, label) {
   setBusy('take-add', true, '追加中...');
-  return sb.from('inv_stocktake_counts').insert(rec).then(function(r) {
+  return sb.from('inv_stocktake_counts').insert(rec).select().then(function(r) {
+    if (r.error || !takePhotos.length) return r;
+    return uploadTakePhotos(r.data && r.data[0] ? r.data[0].id : null).then(function() { return r; }).catch(function(e) { toast('数は追加できましたが、写真の保存に失敗しました: ' + (e.message || e)); return r; });
+  }).then(function(r) {
     setBusy('take-add', false, '数えた分を追加');
     if (r.error) { showMsg('take-msg', '追加できませんでした: ' + r.error.message, 'err'); return false; }
+    clearTakePhotos();
     showMsg('take-msg', '', ''); $('take-unknown').classList.add('hidden');
     $('take-product').value = ''; $('take-qty').value = ''; showMsg('take-mic-msg', '', '');
     return loadTake().then(function() {
@@ -1181,7 +1226,8 @@ function openTakeDetail(pid) {
   var total = list.reduce(function(a, c) { return a + c.qty; }, 0);
   $('tkd-title').textContent = p.code + ' の入力内訳';
   $('tkd-body').innerHTML = '<div class="muted" style="margin-bottom:8px">' + esc(p.name) + '　帳簿 ' + stockOf(pid) + ' ／ 数えた合計 <strong>' + total + '</strong></div><table><thead><tr><th>入力</th><th class="num">数</th><th>場所・メモ</th><th></th></tr></thead><tbody>' +
-    list.map(function(c) { return '<tr><td>' + fmtDT(c.created_at) + '<div class="muted" style="font-size:11px">' + esc(String(c.created_by).split('@')[0]) + '</div></td><td class="num"><strong>' + c.qty + '</strong></td><td>' + esc(c.place) + '</td><td><button class="btn sm danger" data-tkdel="' + c.id + '">取消</button></td></tr>'; }).join('') + '</tbody></table>';
+    list.map(function(c) { return '<tr><td>' + fmtDT(c.created_at) + '<div class="muted" style="font-size:11px">' + esc(String(c.created_by).split('@')[0]) + '</div></td><td class="num"><strong>' + c.qty + '</strong></td><td>' + esc(c.place) + takePhotoBtn(c) + '</td><td><button class="btn sm danger" data-tkdel="' + c.id + '">取消</button></td></tr>'; }).join('') + '</tbody></table>';
+  bindTakePhotoBtns($('tkd-body'));
   $('tkd-body').querySelectorAll('[data-tkdel]').forEach(function(b) { b.addEventListener('click', function() { takeDeleteCount(+b.getAttribute('data-tkdel')); }); });
   $('tkd-modal').classList.add('show');
 }
@@ -1192,7 +1238,7 @@ function takeDeleteCount(id) {
   var c = state.counts.find(function(x) { return x.id === id; }); if (!c) return;
   var p = c.product_id ? productById(c.product_id) : null;
   if (!confirm('この入力を取り消しますか？\n' + (p ? p.code : c.memo_code) + '：' + c.qty + (c.place ? '（' + c.place + '）' : ''))) return;
-  sb.from('inv_stocktake_counts').delete().eq('id', id).then(function(r) { if (r.error) { toast('取り消せませんでした: ' + r.error.message); return; } toast('入力を取り消しました'); loadTake(); });
+  sb.from('inv_stocktake_counts').delete().eq('id', id).then(function(r) { if (r.error) { toast('取り消せませんでした: ' + r.error.message); return; } deletePhotos(c.photos); toast('入力を取り消しました'); loadTake(); });
 }
 // 確定
 function takePlan() {
@@ -1248,7 +1294,7 @@ $('take-cancel').addEventListener('click', function() {
 $('take-export').addEventListener('click', function() {
   var tot = takeTotals();
   var sum = takeTargets().map(function(p) { var t = tot[p.id], book = stockOf(p.id); return { '型番': p.code, '品名': p.name, 'カテゴリ': p.category, '帳簿在庫': book, '数えた数': t ? t.total : '', '差': t ? t.total - book : '', '入力回数': t ? t.n : 0, '状態': t ? '数えた' : '未' }; });
-  var det = state.counts.slice().reverse().map(function(c) { var p = c.product_id ? productById(c.product_id) || {} : {}; return { '入力日時': fmtDT(c.created_at), '型番': c.product_id ? p.code : '', '品名': c.product_id ? p.name : '', '登録なしの名前': c.memo_code, '数': c.qty, '場所・メモ': c.place, '入力者': c.created_by }; });
+  var det = state.counts.slice().reverse().map(function(c) { var p = c.product_id ? productById(c.product_id) || {} : {}; return { '入力日時': fmtDT(c.created_at), '型番': c.product_id ? p.code : '', '品名': c.product_id ? p.name : '', '登録なしの名前': c.memo_code, '数': c.qty, '場所・メモ': c.place, '写真枚数': (c.photos || []).length, '入力者': c.created_by }; });
   download(wbOf([{ name: '棚卸表', rows: sum }, { name: '入力明細', rows: det }]), '棚卸表');
 });
 // 声で入力（製品と数を埋めるだけ。追加は手で押す）
