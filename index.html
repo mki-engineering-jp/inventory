@@ -154,7 +154,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01h</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01j</small></div>
   <div class="user"><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -821,7 +821,7 @@ function renderStock() {
     tr.addEventListener('click', function(e) {
       if (e.target.getAttribute('data-pphoto')) { e.stopPropagation(); return; }
       if (e.target.getAttribute('data-stph')) { openStockPhotos(+e.target.getAttribute('data-stph')); return; }
-      if (e.target.getAttribute('data-entry')) { var p = productById(+e.target.getAttribute('data-entry')); $('e-product').value = p.code + ' ' + p.name; updateProductInfo(); switchView('entry'); $('e-qty').focus(); return; }
+      if (e.target.getAttribute('data-entry')) { var p = productById(+e.target.getAttribute('data-entry')); $('e-product').value = plabel(p); updateProductInfo(); switchView('entry'); $('e-qty').focus(); return; }
       var p2 = productById(+tr.getAttribute('data-id')); $('h-q').value = p2.code; $('h-type').value = ''; renderHistory(); switchView('history');
     });
   });
@@ -852,7 +852,7 @@ function setEntryType(t) {
 $('e-unbuild').addEventListener('change', updateProductInfo);
 function renderEntryLists() {
   var active = state.products.filter(function(p) { return p.active && (state.entryType === 'build' ? p.kind === 'assembly' : state.entryType === 'out' ? true : p.kind !== 'kit'); });
-  $('product-list').innerHTML = active.map(function(p) { return '<option value="' + esc(p.code + ' ' + p.name) + '">'; }).join('');
+  $('product-list').innerHTML = active.map(function(p) { return '<option value="' + esc(plabel(p)) + '">'; }).join('');
   var kinds = state.entryType === 'in' ? ['supplier', 'both'] : state.entryType === 'out' ? ['customer', 'both'] : ['customer', 'supplier', 'both'];
   var cur = $('e-partner').value;
   $('e-partner').innerHTML = '<option value="">（なし）</option>' + state.partners.filter(function(p) { return p.active && kinds.indexOf(p.kind) >= 0; }).map(function(p) { return '<option value="' + p.id + '"' + (String(p.id) === cur ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('');
@@ -861,12 +861,16 @@ function renderEntryLists() {
   ['Bluetooth', '無線', '有線', '部品', 'アクセサリ'].forEach(function(c) { catSet[c] = 1; });
   $('cat-list').innerHTML = Object.keys(catSet).map(function(c) { return '<option value="' + esc(c) + '">'; }).join('');
 }
+function plabel(p) { return p.name && p.name !== p.code ? p.code + ' ' + p.name : p.code; }
 function resolveProduct(text) {
   var t = (text || '').trim().toLowerCase(); if (!t) return null;
-  var code = t.split(' ')[0];
-  return state.products.find(function(p) { return (p.code + ' ' + p.name).toLowerCase() === t; }) ||
-         state.products.find(function(p) { return p.code.toLowerCase() === code; }) ||
-         state.products.find(function(p) { return p.code.toLowerCase() === t || p.name.toLowerCase() === t; }) || null;
+  var ps = state.products, first = t.split(' ')[0];
+  // 型番に空白を含む製品があるので、まず全体一致で探す（先頭の単語だけで別の製品に当たらないように）
+  return ps.find(function(p) { return plabel(p).toLowerCase() === t; }) ||
+         ps.find(function(p) { return p.code.toLowerCase() === t; }) ||
+         ps.find(function(p) { return (p.code + ' ' + p.name).toLowerCase() === t; }) ||
+         ps.find(function(p) { return p.code.toLowerCase() === first; }) ||
+         ps.find(function(p) { return p.name.toLowerCase() === t; }) || null;
 }
 $('e-product').addEventListener('input', updateProductInfo);
 $('e-product').addEventListener('change', updateProductInfo);
@@ -1044,7 +1048,7 @@ function applyVoice(alts) {
     // 型番の数字部分だけ（例「1121」）でも拾う
     var digits = (p.code.match(/\d{3,}/) || [])[0]; if (digits && nAll.indexOf(digits) >= 0 && digits.length > bestLen) { best = p; bestLen = digits.length; bestKey = digits; }
   });
-  if (best) { $('e-product').value = best.code + ' ' + best.name; filled.push('製品=' + best.code); n = n.replace(bestKey, ' '); } else { $('e-product').value = ''; }
+  if (best) { $('e-product').value = plabel(best); filled.push('製品=' + best.code); n = n.replace(bestKey, ' '); } else { $('e-product').value = ''; }
   // 数量：数字（単位付きを優先）→ 漢数字
   var qm = n.match(/(\d+)(台|個|本|セット|枚|つ)/) || n.match(/(\d+)/);
   var qty = qm ? parseInt(qm[1], 10) : null;
@@ -1119,7 +1123,7 @@ function openStockPhotos(pid) {
     });
   })).then(function(parts) { $('ph-body').innerHTML = parts.join(''); });
 }
-function takeTargets() { return state.products.filter(function(p) { return p.kind !== 'kit' && (p.active || state.counts.some(function(c) { return c.product_id === p.id; })); }); }
+function takeTargets() { return state.products.filter(function(p) { return p.kind !== 'kit' && !isHeadProduct(p) && (p.active || state.counts.some(function(c) { return c.product_id === p.id; })); }); }
 function takeTotals() {
   var m = {};
   state.counts.forEach(function(c) {
@@ -1140,13 +1144,13 @@ function renderTake() {
   // これまでの棚卸
   var past = state.takes.filter(function(x) { return x.status !== 'open'; });
   $('take-past').querySelector('tbody').innerHTML = past.length ? past.map(function(x) {
-    return '<tr><td>' + esc(x.name) + '</td><td>' + (x.note === PREV_NOTE ? '前回の記録' : TAKE_STATUS[x.status]) + '</td><td class="hide-sm">' + fmtDT(x.started_at) + ' ' + esc(String(x.started_by).split('@')[0]) + '</td><td class="hide-sm">' + fmtDT(x.closed_at) + ' ' + esc(String(x.closed_by).split('@')[0]) + '</td><td>' + (x.status === 'done' && x.note !== PREV_NOTE ? '<button class="btn sm" data-past="' + x.id + '">調整の履歴</button>' : '') + '</td></tr>';
+    return '<tr><td>' + esc(x.name) + '</td><td>' + (x.note === PREV_NOTE ? (x.status === 'done' ? '前回の記録' : '前回の記録（差し替え済み）') : TAKE_STATUS[x.status]) + '</td><td class="hide-sm">' + fmtDT(x.started_at) + ' ' + esc(String(x.started_by).split('@')[0]) + '</td><td class="hide-sm">' + fmtDT(x.closed_at) + ' ' + esc(String(x.closed_by).split('@')[0]) + '</td><td>' + (x.status === 'done' && x.note !== PREV_NOTE ? '<button class="btn sm" data-past="' + x.id + '">調整の履歴</button>' : '') + '</td></tr>';
   }).join('') : '<tr><td colspan="5" class="muted">まだありません。</td></tr>';
   $('take-past').querySelectorAll('[data-past]').forEach(function(b) { b.addEventListener('click', function() { $('h-q').value = '棚卸#' + b.getAttribute('data-past'); $('h-type').value = ''; $('h-from').value = ''; $('h-to').value = ''; renderHistory(); switchView('history'); }); });
   if (!open) return;
   $('take-title').textContent = state.take.name;
   var targets = takeTargets(), tot = takeTotals();
-  $('take-product-list').innerHTML = targets.map(function(p) { return '<option value="' + esc(p.code + ' ' + p.name) + '">'; }).join('');
+  $('take-product-list').innerHTML = targets.map(function(p) { return '<option value="' + esc(plabel(p)) + '">'; }).join('');
   var q = $('take-q').value.trim().toLowerCase(), f = $('take-filter').value, nCounted = 0, nDiff = 0;
   var rows = targets.map(function(p) {
     var t = tot[p.id], book = stockOf(p.id), diff = t ? t.total - book : null;
@@ -1190,7 +1194,7 @@ function updateTakeInfo() {
   $('take-product-info').textContent = info;
   $('take-same').classList.toggle('hidden', pv == null); if (pv != null) $('take-same').textContent = '前回と同じ数（' + pv + '）を入れる';
 }
-function takePick(pid) { var p = productById(pid); if (!p) return; $('take-product').value = p.code + ' ' + p.name; $('take-unknown').classList.add('hidden'); updateTakeInfo(); window.scrollTo(0, 0); $('take-qty').focus(); }
+function takePick(pid) { var p = productById(pid); if (!p) return; $('take-product').value = plabel(p); $('take-unknown').classList.add('hidden'); updateTakeInfo(); window.scrollTo(0, 0); $('take-qty').focus(); }
 ['take-q', 'take-filter'].forEach(function(id) { $(id).addEventListener('input', renderTake); $(id).addEventListener('change', renderTake); });
 $('take-product').addEventListener('input', function() { $('take-unknown').classList.add('hidden'); updateTakeInfo(); });
 $('take-product').addEventListener('change', updateTakeInfo);
@@ -1392,7 +1396,7 @@ function applyTakeVoice(alts) {
     [p.code, p.name].concat(String(p.yomi || '').split(/[,、，\s]+/)).forEach(function(k) { var nk = normVoice(k); if (nk.length >= 2 && nAll.indexOf(nk) >= 0 && nk.length > bestLen) { best = p; bestLen = nk.length; bestKey = nk; } });
     var digits = (p.code.match(/\d{3,}/) || [])[0]; if (digits && nAll.indexOf(digits) >= 0 && digits.length > bestLen) { best = p; bestLen = digits.length; bestKey = digits; }
   });
-  if (best) { $('take-product').value = best.code + ' ' + best.name; filled.push('製品=' + best.code); n = n.replace(bestKey, ' '); }
+  if (best) { $('take-product').value = plabel(best); filled.push('製品=' + best.code); n = n.replace(bestKey, ' '); }
   var qm = n.match(/(\d+)(台|個|本|セット|枚|つ|箱)/) || n.match(/(\d+)/), qty = qm ? parseInt(qm[1], 10) : null;
   if (qty == null) { var km = n.match(/([〇零一二三四五六七八九十百千]+)(台|個|本|セット|枚|つ|箱)/); if (km) qty = kanjiNum(km[1]); }
   if (qty != null && qty >= 0) { $('take-qty').value = qty; filled.push('数=' + qty); }
@@ -1464,26 +1468,52 @@ function parseTakeForm(wb) {
   return { sheet: sn, pages: pages, rows: rows, skipped: skipped };
 }
 // 表の各行を製品に対応づける。対応がなければ新規登録の候補（code/name）を付ける
+var HEAD_TAG = '【見出し】'; // 機種名・区分名の行（下に部品が並ぶ見出し）として登録されている製品の備考の先頭に付く印
+function isHeadProduct(p) { return !!p && String(p.note || '').indexOf(HEAD_TAG) === 0; }
 function matchTakeForm(form) {
   var byCode = {}, byFull = {};
   state.products.forEach(function(p) { byCode[normLabel(p.code)] = p; if (p.name && p.name !== p.code) byFull[normLabel(p.code + p.name)] = p; });
-  var nsuf = normLabel(DISPOSAL_SUFFIX), seen = {}; form.skipped = [];
-  form.rows.forEach(function(row) { row.d = deriveCode(row.label); if (row.d.derived) { var k = (row.page.disposal ? 'D|' : '') + normLabel(row.d.code); (seen[k] = seen[k] || {})[normLabel(row.label)] = 1; } });
-  var news = {};
+  var nsuf = normLabel(DISPOSAL_SUFFIX), seen = {}; form.skipped = []; form.renames = [];
+  // ① 見出しの行を見つけ、その下の行に「どの見出しの下か」を持たせる（ページが変わっても、同じ仕分区分なら前のページの見出しを引き継ぐ）
+  var curHead = '', lastPage = null;
   form.rows.forEach(function(row) {
-    var dis = row.page.disposal, suf = dis ? DISPOSAL_SUFFIX : '', full = normLabel(row.label);
+    var dis = row.page.disposal, full = normLabel(row.label);
+    if (row.page !== lastPage) { if (!(lastPage && lastPage.category === row.page.category)) curHead = ''; lastPage = row.page; }
+    var reg = byCode[full + (dis ? nsuf : '')] || (!dis && byFull[full]) || null;
+    row.isHead = row.blank && (!reg || isHeadProduct(reg));
+    row.plain = nfkc(row.label).replace(/\s+/g, ' ').trim();
+    if (row.isHead) { curHead = row.plain; row.head = ''; } else row.head = curHead;
+  });
+  // ② 同じ名前の部品が別の見出しの下にもあるときは「見出し／部品名」で別の製品にする
+  var heads = {}, keepPlain = {};
+  form.rows.forEach(function(row) { if (row.isHead) return; var k = (row.page.disposal ? 'D|' : '') + normLabel(row.plain); (heads[k] = heads[k] || {})[normLabel(row.head)] = 1; });
+  form.rows.forEach(function(row) {
+    var k = (row.page.disposal ? 'D|' : '') + normLabel(row.plain);
+    row.split = !row.isHead && !!row.head && Object.keys(heads[k]).length > 1;
+    row.ctx = row.split ? row.head + '／' + row.plain : row.plain;
+    if (!row.isHead && !row.split) keepPlain[k] = 1;
+    row.d = deriveCode(row.ctx); if (row.d.derived) { var sk = (row.page.disposal ? 'D|' : '') + normLabel(row.d.code); (seen[sk] = seen[sk] || {})[normLabel(row.ctx)] = 1; }
+  });
+  var news = {}, taken = {};
+  form.rows.forEach(function(row) {
+    var dis = row.page.disposal, suf = dis ? DISPOSAL_SUFFIX : '', full = normLabel(row.ctx);
     var uniq = row.d.derived && Object.keys(seen[(dis ? 'D|' : '') + normLabel(row.d.code)]).length === 1;
     row.product = byCode[full + (dis ? nsuf : '')] || (!dis && byFull[full]) || (uniq && byCode[normLabel(row.d.code) + (dis ? nsuf : '')]) || null;
     row.newKey = null;
+    if (!row.product && row.split) {
+      // これまで1つにまとまっていた製品（部品名だけの型番）があれば、最初に出てきた行がそれを引き継ぎ、型番を「見出し／部品名」に直す
+      var pk = (dis ? 'D|' : '') + normLabel(row.plain), old = byCode[normLabel(row.plain) + (dis ? nsuf : '')];
+      if (old && !taken[old.id] && !keepPlain[pk] && !isHeadProduct(old)) { taken[old.id] = 1; row.product = old; form.renames.push({ id: old.id, from: old.code, code: row.ctx + suf, name: row.plain }); }
+    }
     if (!row.product && row.blank) { form.skipped.push(row.label + '（' + row.page.no + 'ページ）'); return; }
     if (!row.product) {
-      var code = (uniq ? row.d.code : nfkc(row.label).replace(/\s+/g, ' ').trim()) + suf, key = normLabel(code);
-      if (!news[key]) news[key] = { code: code, name: uniq ? row.d.name : code.replace(DISPOSAL_SUFFIX, ''), category: row.page.category, unit: row.page.no <= 2 || dis ? '台' : '個', unit_price: row.price, _label: row.label, _disposal: dis, _page: row.page.no, note: (validMaker(row.maker) ? 'メーカー: ' + validMaker(row.maker) + '　' : '') + '棚卸資産の表（' + row.page.no + 'ページ）から登録' };
+      var code = (uniq ? row.d.code : row.ctx) + suf, key = normLabel(code);
+      if (!news[key]) news[key] = { code: code, name: row.split ? row.plain : (uniq ? row.d.name : code.replace(DISPOSAL_SUFFIX, '')), category: row.page.category, unit: row.page.no <= 2 || dis ? '台' : '個', unit_price: row.price, _label: row.ctx, _disposal: dis, _split: row.split, _page: row.page.no, note: (validMaker(row.maker) ? 'メーカー: ' + validMaker(row.maker) + '　' : '') + '棚卸資産の表（' + row.page.no + 'ページ）から登録' };
       row.newKey = key;
     }
   });
   var used = {}; form.rows.forEach(function(r) { if (r.product) used[r.product.id] = 1; });
-  return Object.keys(news).map(function(k) { var n = news[k]; n._key = k; n._similar = similarProducts(n, used); return n; });
+  return Object.keys(news).map(function(k) { var n = news[k]; n._key = k; n._similar = n._split ? [] : similarProducts(n, used); return n; });
 }
 // 型番ちがいの見落とし防止：新しく登録しようとしている品に「似ている登録済み製品」を探す（表のどの行にも対応していない製品だけが対象）
 function simScore(n, p) {
@@ -1552,6 +1582,8 @@ function previewTakeForm() {
     var kits = form.rows.filter(function(r) { return r.product && r.product.kind === 'kit'; });
     var L = ['シート「' + form.sheet + '」：' + form.pages.length + ' ページ、品名のある行 ' + form.rows.length + ' 行'];
     L.push('・登録済みの製品に対応：' + matched + ' 行');
+    var nSplit = news.filter(function(n) { return n._split; }).length;
+    if (form.renames.length || nSplit) L.push('・同じ名前で機種がちがう部品を別々の製品に分ける：登録済みの型番を直す ' + form.renames.length + ' 件、新しく登録 ' + nSplit + ' 件' + (form.renames.length ? '\n　' + form.renames.map(function(r) { return r.from + ' → ' + r.code; }).join('、') : ''));
     L.push('・登録がなく、新しく製品マスタに登録する候補：' + news.length + ' 件');
     if (news.length) L.push('　' + news.map(function(n) { return n.code; }).join('、'));
     var dis = form.pages.filter(function(p) { return p.disposal; });
@@ -1571,7 +1603,7 @@ function previewTakeForm() {
     if (mk.nProducts) L.push('・登録済みの製品の備考にメーカー名を入れる：' + mk.nProducts + ' 件');
     if (mk.nPrices) L.push('・単価が空の登録済み製品に、表の単価を入れる：' + mk.nPrices + ' 件');
     if (form.skipped.length) L.push('・登録がなく、数量・単価・メーカー名もすべて空のため、自動では登録しない行：' + form.skipped.length + ' 行（区分の見出しでなく製品なら、「製品」タブで同じ名前で登録してください）\n　' + form.skipped.join('、'));
-    var any = news.length || withQty || asPrev || mk.partners.length || mk.nProducts || mk.nPrices;
+    var any = news.length || form.renames.length || withQty || asPrev || mk.partners.length || mk.nProducts || mk.nPrices;
     if (!any) L.push('新しく登録するものはありません。');
     formLog('tf-log', L);
     if (any) { pendingForm = { file: f, withQty: withQty, asPrev: asPrev, decisions: {} }; $('tf-run').classList.remove('hidden'); renderFormMap(news); updateFormRun(); }
@@ -1595,10 +1627,13 @@ $('tf-run').addEventListener('click', function() {
       if (p) links.push({ p: p, n: n }); else adds.push(cleanNew(n));
     });
     // 「登録済みと同じ」と選んだ品：登録済みの製品の型番を表の型番に直す（在庫・履歴はそのまま引き継がれる）
-    return chunked(links, 1, function(part) { var l = part[0]; var up = { code: l.n.code }; if (l.p.name === l.p.code) up.name = l.n.name; return sb.from('inv_products').update(up).eq('id', l.p.id); }).then(function() {
+    var rens = form.renames.slice();
+    return chunked(rens, 1, function(part) { return sb.from('inv_products').update({ code: part[0].code, name: part[0].name }).eq('id', part[0].id); }).then(function() {
+      if (rens.length) done.push('同じ名前の部品を分けるため、型番を ' + rens.length + ' 件直しました。');
+      return chunked(links, 1, function(part) { var l = part[0]; var up = { code: l.n.code }; if (l.p.name === l.p.code) up.name = l.n.name; return sb.from('inv_products').update(up).eq('id', l.p.id); }).then(function() {
       if (links.length) done.push('型番を直しました：' + links.map(function(l) { return l.p.code + ' → ' + l.n.code; }).join('、'));
       return chunked(adds, 200, function(part) { return sb.from('inv_products').insert(part).select(); });
-    }).then(function(ins) {
+    }); }).then(function(ins) {
       done.push('製品マスタに ' + ins.length + ' 件登録しました。');
       return loadAll();
     }).then(function() {
@@ -1620,7 +1655,8 @@ $('tf-run').addEventListener('click', function() {
         var rows = form.rows.filter(function(r) { return r.product && r.product.kind !== 'kit' && qtyOk(r.qty); });
         if (!rows.length) { done.push('「前回の棚卸」として記録できる数量がありませんでした。'); return null; }
         var nm = '前回の棚卸（' + pf.file.name.replace(/\.xls[xm]?$/i, '') + '）';
-        return sb.from('inv_stocktakes').insert({ name: nm, status: 'done', note: PREV_NOTE, closed_by: state.user.email, closed_at: new Date().toISOString() }).select().then(function(r) {
+        // 前に表から記録した「前回の記録」は差し替え済みにする（新しい記録だけを「前回」として使う）
+        return sb.from('inv_stocktakes').update({ status: 'cancelled' }).eq('note', PREV_NOTE).eq('status', 'done').then(function(u) { if (u.error) throw u.error; return sb.from('inv_stocktakes').insert({ name: nm, status: 'done', note: PREV_NOTE, closed_by: state.user.email, closed_at: new Date().toISOString() }).select(); }).then(function(r) {
           if (r.error) throw r.error; var sid = r.data[0].id;
           return chunked(rows.map(function(x) { return { stocktake_id: sid, product_id: x.product.id, qty: x.qty, place: '棚卸表 ' + x.page.no + 'ページ' }; }), 200, function(part) { return sb.from('inv_stocktake_counts').insert(part); });
         }).then(function() { done.push('「' + nm + '」として ' + rows.length + ' 行の数量を記録しました（在庫は変えていません）。棚卸の入力で「前回と同じ」が使えます。'); });
@@ -1862,7 +1898,7 @@ function loadProductThumbs(root) {
   root.querySelectorAll('[data-pphoto]').forEach(function(im) {
     var p = productById(+im.getAttribute('data-pphoto')); if (!p || !p.photo) return;
     signedThumb(p.photo).then(function(u) { if (u) im.src = u; });
-    im.addEventListener('click', function() { $('ph-title').textContent = p.code + ' ' + p.name; $('ph-body').innerHTML = '<div class="muted">読み込み中…</div>'; $('ph-modal').classList.add('show'); signedThumb(p.photo).then(function(u) { $('ph-body').innerHTML = u ? '<a href="' + u + '" target="_blank" rel="noopener"><img src="' + u + '"></a>' : '<div class="muted">表示できません</div>'; }); });
+    im.addEventListener('click', function() { $('ph-title').textContent = plabel(p); $('ph-body').innerHTML = '<div class="muted">読み込み中…</div>'; $('ph-modal').classList.add('show'); signedThumb(p.photo).then(function(u) { $('ph-body').innerHTML = u ? '<a href="' + u + '" target="_blank" rel="noopener"><img src="' + u + '"></a>' : '<div class="muted">表示できません</div>'; }); });
   });
 }
 function savePPhoto(pid) {
@@ -1887,7 +1923,7 @@ $('p-kind').addEventListener('change', function() { $('p-bom').classList.toggle(
 $('p-bom-add').addEventListener('click', function() { addBomRow(null, 1); });
 function addBomRow(child, qty) {
   var row = document.createElement('div'); row.className = 'bom-row';
-  row.innerHTML = '<input type="text" class="c" list="product-list-all" placeholder="部品の型番を選択" autocomplete="off" value="' + esc(child ? child.code + ' ' + child.name : '') + '"><input type="number" class="q" min="1" value="' + (qty || 1) + '"><button type="button" class="btn sm danger">×</button>';
+  row.innerHTML = '<input type="text" class="c" list="product-list-all" placeholder="部品の型番を選択" autocomplete="off" value="' + esc(child ? plabel(child) : '') + '"><input type="number" class="q" min="1" value="' + (qty || 1) + '"><button type="button" class="btn sm danger">×</button>';
   row.querySelector('button').addEventListener('click', function() { row.remove(); });
   $('p-bom-rows').appendChild(row);
 }
@@ -1902,7 +1938,7 @@ function openProduct(p) {
   if (p) bomOf(p.id).forEach(function(b) { addBomRow(productById(b.child_id), b.qty); });
   $('p-bom').classList.toggle('hidden', $('p-kind').value === 'item');
   var dl = $('product-list-all') || (function() { var d = document.createElement('datalist'); d.id = 'product-list-all'; document.body.appendChild(d); return d; })();
-  dl.innerHTML = state.products.filter(function(x) { return x.active && (!p || x.id !== p.id); }).map(function(x) { return '<option value="' + esc(x.code + ' ' + x.name) + '">'; }).join('');
+  dl.innerHTML = state.products.filter(function(x) { return x.active && (!p || x.id !== p.id); }).map(function(x) { return '<option value="' + esc(plabel(x)) + '">'; }).join('');
   showMsg('p-msg', '', ''); $('p-modal').classList.add('show'); $('p-code').focus();
 }
 function readBomRows(selfId) {
@@ -2081,7 +2117,7 @@ function renderDnMap(newCodes) {
     var exact = prods.filter(function(p) { return normCode(p.code) === nc; });
     var near = prods.filter(function(p) { return normCode(p.code) !== nc && (normCode(p.code).indexOf(head) === 0 || nc.indexOf(normCode(p.code).slice(0, 6)) === 0); });
     var rest = prods.filter(function(p) { return exact.indexOf(p) < 0 && near.indexOf(p) < 0; });
-    var opt = function(p, tag) { return '<option value="' + p.id + '">' + esc(p.code + ' ' + p.name) + (tag ? '　' + tag : '') + (p.active ? '' : '（廃番）') + '</option>'; };
+    var opt = function(p, tag) { return '<option value="' + p.id + '">' + esc(plabel(p)) + (tag ? '　' + tag : '') + (p.active ? '' : '（廃番）') + '</option>'; };
     var html = '<option value="new">＋ 新しい製品「' + esc(code) + '」として登録</option>' +
       (exact.length ? '<optgroup label="同じ型番（表記ゆれ）">' + exact.map(function(p) { return opt(p, ''); }).join('') + '</optgroup>' : '') +
       (near.length ? '<optgroup label="似た型番">' + near.map(function(p) { return opt(p, ''); }).join('') + '</optgroup>' : '') +
