@@ -169,7 +169,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.02a</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.02b</small></div>
   <div class="user"><select id="font-size" title="文字の大きさ"><option value="">文字：標準</option><option value="l">文字：大</option><option value="xl">文字：特大</option></select><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -1832,7 +1832,34 @@ function fillSheetXml(xml, edits, qtyCols) {
   }
   return { xml: XML_HEAD + new XMLSerializer().serializeToString(doc).replace(/^<\?xml[^>]*\?>\s*/, ''), n: n };
 }
-function fillTakeFormFile(buf, sheetName, edits, qtyCols) {
+// 表に行がない製品を、別シート「表にない製品」にまとめる（元のシートは触らない）
+var EXTRA_SHEET = '表にない製品';
+function extraRows(missing, byCount) {
+  var head = ['型番', '品名', 'カテゴリ', byCount ? '数えた数' : '在庫数', '単位']; if (state.canPrice) head.push('仕入単価'); head.push('備考');
+  var rows = [head];
+  missing.slice().sort(function(a, b) { return String(a.code).localeCompare(String(b.code)); }).forEach(function(m) {
+    var p = productById(m.id) || {}, r = [p.code || m.code || '', p.name || '', p.category || '', m.stock, p.unit || ''];
+    if (state.canPrice) r.push(p.unit_price == null ? '' : +p.unit_price);
+    r.push(String(p.note || '').replace(HEAD_TAG, '')); rows.push(r);
+  });
+  return rows;
+}
+function colName(n) { var s = ''; while (n > 0) { var m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = (n - m - 1) / 26; } return s; }
+function xmlEsc(v) { return String(v).replace(/[^\x09\x0A\x0D\x20-퟿-�]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function extraSheetXml(rows) {
+  var x = XML_HEAD + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="1" width="34" customWidth="1"/><col min="2" max="2" width="40" customWidth="1"/><col min="3" max="3" width="16" customWidth="1"/><col min="4" max="6" width="11" customWidth="1"/><col min="7" max="7" width="40" customWidth="1"/></cols><sheetData>';
+  rows.forEach(function(r, i) {
+    x += '<row r="' + (i + 1) + '">';
+    r.forEach(function(v, j) {
+      var a = colName(j + 1) + (i + 1);
+      if (v === '' || v == null) return;
+      x += typeof v === 'number' && isFinite(v) ? '<c r="' + a + '"><v>' + v + '</v></c>' : '<c r="' + a + '" t="inlineStr"><is><t xml:space="preserve">' + xmlEsc(v) + '</t></is></c>';
+    });
+    x += '</row>';
+  });
+  return x + '</sheetData></worksheet>';
+}
+function fillTakeFormFile(buf, sheetName, edits, qtyCols, extra) {
   return JSZip.loadAsync(buf).then(function(zip) {
     var get = function(p) { var f = zip.file(p); if (!f) throw new Error('表のファイル形式が想定と違います（' + p + ' がありません）。'); return f.async('string'); };
     return Promise.all([get('xl/workbook.xml'), get('xl/_rels/workbook.xml.rels'), get('[Content_Types].xml')]).then(function(x) {
@@ -1845,16 +1872,37 @@ function fillTakeFormFile(buf, sheetName, edits, qtyCols) {
       var path = target.charAt(0) === '/' ? target.slice(1) : 'xl/' + target;
       return get(path).then(function(sx) {
         var res = fillSheetXml(sx, edits, qtyCols); zip.file(path, res.xml, { createFolders: false });
+        var ctXml = x[2], relsChanged = false;
+        if (extra && extra.length > 1) {
+          // 別シートを足す（同じ名前のシートがすでにあれば、その中身を入れ替える）
+          var RNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', exPath = null;
+          for (var e1 = 0; e1 < sheets.length; e1++) {
+            if (sheets[e1].getAttribute('name') !== EXTRA_SHEET) continue;
+            var er = sheets[e1].getAttributeNS(RNS, 'id') || sheets[e1].getAttribute('r:id');
+            for (var e2 = 0; e2 < rels.length; e2++) if (rels[e2].getAttribute('Id') === er) { var et = rels[e2].getAttribute('Target'); exPath = et.charAt(0) === '/' ? et.slice(1) : 'xl/' + et; }
+          }
+          if (!exPath) {
+            var num = 1; while (zip.file('xl/worksheets/sheet_extra' + num + '.xml')) num++;
+            var fn = 'worksheets/sheet_extra' + num + '.xml', ids = {}, maxId = 0, k2; exPath = 'xl/' + fn;
+            for (k2 = 0; k2 < rels.length; k2++) ids[rels[k2].getAttribute('Id')] = 1;
+            var nr = 1; while (ids['rIdX' + nr]) nr++;
+            for (k2 = 0; k2 < sheets.length; k2++) maxId = Math.max(maxId, +sheets[k2].getAttribute('sheetId') || 0);
+            var rel = relDoc.createElementNS(relDoc.documentElement.namespaceURI, 'Relationship');
+            rel.setAttribute('Id', 'rIdX' + nr); rel.setAttribute('Type', RNS + '/worksheet'); rel.setAttribute('Target', fn); relDoc.documentElement.appendChild(rel); relsChanged = true;
+            var sh = wbDoc.createElementNS(wns, 'sheet'); sh.setAttribute('name', EXTRA_SHEET); sh.setAttribute('sheetId', String(maxId + 1)); sh.setAttributeNS(RNS, 'r:id', 'rIdX' + nr);
+            wbDoc.getElementsByTagNameNS(wns, 'sheets')[0].appendChild(sh);
+            ctXml = ctXml.replace('</Types>', '<Override PartName="/' + exPath + '" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>');
+          }
+          zip.file(exPath, extraSheetXml(extra), { createFolders: false });
+        }
         // 数式の計算結果は開いたときに計算し直させる。古い計算順の一覧（calcChain）は外す
         var cp = wbDoc.getElementsByTagNameNS(wns, 'calcPr')[0];
         if (!cp) { cp = wbDoc.createElementNS(wns, 'calcPr'); var after = ['oleSize', 'customWorkbookViews', 'pivotCaches', 'smartTagPr', 'smartTagTypes', 'webPublishing', 'fileRecoveryPr', 'webPublishObjects', 'extLst'], ref = null, ch = wbDoc.documentElement.childNodes; for (var k = 0; k < ch.length; k++) { if (after.indexOf(ch[k].localName) >= 0) { ref = ch[k]; break; } } wbDoc.documentElement.insertBefore(cp, ref); }
         cp.setAttribute('fullCalcOnLoad', '1');
         zip.file('xl/workbook.xml', XML_HEAD + new XMLSerializer().serializeToString(wbDoc).replace(/^<\?xml[^>]*\?>\s*/, ''), { createFolders: false });
-        if (calcRel) {
-          calcRel.parentNode.removeChild(calcRel); zip.remove('xl/calcChain.xml');
-          zip.file('xl/_rels/workbook.xml.rels', XML_HEAD + new XMLSerializer().serializeToString(relDoc).replace(/^<\?xml[^>]*\?>\s*/, ''), { createFolders: false });
-          zip.file('[Content_Types].xml', x[2].replace(/<Override[^>]*calcChain[^>]*\/>/, ''), { createFolders: false });
-        }
+        if (calcRel) { calcRel.parentNode.removeChild(calcRel); zip.remove('xl/calcChain.xml'); ctXml = ctXml.replace(/<Override[^>]*calcChain[^>]*\/>/, ''); relsChanged = true; }
+        if (relsChanged) zip.file('xl/_rels/workbook.xml.rels', XML_HEAD + new XMLSerializer().serializeToString(relDoc).replace(/^<\?xml[^>]*\?>\s*/, ''), { createFolders: false });
+        if (ctXml !== x[2]) zip.file('[Content_Types].xml', ctXml, { createFolders: false });
         return zip.generateAsync({ type: 'blob', compression: 'DEFLATE', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }).then(function(blob) { return { blob: blob, n: res.n }; });
       });
     });
@@ -1865,7 +1913,7 @@ function planTakeFormOut(form, mode) {
   matchTakeForm(form);
   var edits = {}, used = {}, un = [], dup = [], neg = [], byCount = (mode === 'count-blank' || mode === 'count-keep') && !!state.take, tot = byCount ? takeTotals() : null, counted = 0, uncounted = 0;
   form.rows.forEach(function(r) {
-    if (!r.product) { un.push(r.label); return; }
+    if (!r.product) { if (!r.isHead) un.push(r.label); return; } // 見出しの行は数量を書かない（登録なしの一覧にも入れない）
     // 同じ品が表に2行以上あるとき：1行目に在庫の合計を書き、2行目以降は 0 にする（前の数字を残すと二重に数えてしまうため）
     if (used[r.product.id] && byCount && !tot[r.product.id]) { uncounted++; if (mode === 'count-blank') edits[r.qtyAddr] = null; return; }
     if (used[r.product.id]) { dup.push(r.label + '（' + r.page.no + 'ページ）'); edits[r.qtyAddr] = 0; return; }
@@ -1877,7 +1925,7 @@ function planTakeFormOut(form, mode) {
     used[r.product.id] = 1; var s = stockOf(r.product.id); edits[r.qtyAddr] = s; if (s < 0) neg.push(r.product.code + '=' + s);
   });
   if (byCount) {
-    var miss = Object.keys(tot).filter(function(id) { return !used[id]; }).map(function(id) { var p = productById(+id) || {}; return { code: p.code, stock: tot[id].total }; });
+    var miss = Object.keys(tot).filter(function(id) { return !used[id]; }).map(function(id) { var p = productById(+id) || {}; return { id: +id, code: p.code, stock: tot[id].total }; });
     return { edits: edits, un: un, dup: dup, neg: [], missing: miss, byCount: true, counted: counted, uncounted: uncounted };
   }
   var missing = state.stock.filter(function(s) { return s.kind !== 'kit' && s.stock !== 0 && !used[s.id]; });
@@ -1903,12 +1951,13 @@ function txPlan() {
       L.push('・今の在庫数を書き込む：' + n + ' 行');
       if (state.take) L.push('※ 棚卸が進行中です。書き込まれるのは在庫ツールの今の在庫数で、数えた数ではありません。');
     }
+    if (form.heads && form.heads.length) L.push('・見出しの行（数量を書かない）：' + form.heads.length + ' 行');
     if (pl.un.length) L.push('※ 在庫ツールに登録がなく、数量をそのまま残す行：' + pl.un.length + ' 行（型番ちがいの可能性があります。①の「表を読み取る」で確認できます）\n　' + pl.un.join('、'));
     if (pl.dup.length) L.push('※ 同じ品が表に2行以上あります。1行目に' + (pl.byCount ? '数えた数' : '在庫') + 'の合計を書き、2行目以降は 0 にします（行ごとに分けたいときは、書き出したあと Excel で直してください）：' + pl.dup.length + ' 行\n　' + pl.dup.join('、'));
     if (pl.neg.length) L.push('※ 在庫がマイナスの製品があります：' + pl.neg.join('、'));
-    if (pl.missing.length) L.push(pl.byCount ? '※ 数えたのに表に行がない製品：' + pl.missing.length + ' 件（' + pl.missing.map(function(s) { return s.code; }).join('、') + '）。表には書き込まれません。表に行を足すか、型番ちがいでないか確認してください。' : '※ 在庫があるのに表に行がない製品：' + pl.missing.length + ' 件（' + pl.missing.map(function(s) { return s.code + '=' + s.stock; }).join('、') + '）。表に行を足すか、型番ちがいでないか確認してください。');
+    if (pl.missing.length) L.push(pl.byCount ? '※ 数えたのに表に行がない製品：' + pl.missing.length + ' 件（' + pl.missing.map(function(s) { return s.code; }).join('、') + '） → 別シート「' + EXTRA_SHEET + '」にまとめて書き出します。型番ちがいで表の行と結びついていないだけの可能性もあるので確認してください。' : '※ 在庫があるのに表に行がない製品：' + pl.missing.length + ' 件（' + pl.missing.map(function(s) { return s.code + '=' + s.stock; }).join('、') + '） → 別シート「' + EXTRA_SHEET + '」にまとめて書き出します。型番ちがいでないか確認してください。');
     formLog('tx-log', L);
-    if (n) { var qc = {}; form.pages.forEach(function(p) { if (p.qtyCol >= 0) qc[p.qtyCol + 1] = 1; }); pendingOut = { file: f, sheet: form.sheet, edits: pl.edits, qtyCols: qc, tag: pl.byCount ? '_棚卸途中_' : '_在庫反映_' }; $('tx-run').classList.remove('hidden'); }
+    if (n || pl.missing.length) { var qc = {}; form.pages.forEach(function(p) { if (p.qtyCol >= 0) qc[p.qtyCol + 1] = 1; }); pendingOut = { file: f, sheet: form.sheet, edits: pl.edits, qtyCols: qc, tag: pl.byCount ? '_棚卸途中_' : '_在庫反映_', extra: pl.missing.length ? extraRows(pl.missing, pl.byCount) : null }; $('tx-run').classList.remove('hidden'); }
   }).catch(function(e) { formLog('tx-log', ['読み取れませんでした: ' + (e.message || e)]); });
 }
 $('tx-file').addEventListener('change', txPlan);
@@ -1916,11 +1965,11 @@ $('tx-mode').addEventListener('change', txPlan);
 $('tx-run').addEventListener('click', function() {
   if (!pendingOut) return; var po = pendingOut;
   setBusy('tx-run', true, '作成中...');
-  loadScript(JSZIP_URL).then(function() { return po.file.arrayBuffer(); }).then(function(buf) { return fillTakeFormFile(buf, po.sheet, po.edits, po.qtyCols); }).then(function(res) {
+  loadScript(JSZIP_URL).then(function() { return po.file.arrayBuffer(); }).then(function(buf) { return fillTakeFormFile(buf, po.sheet, po.edits, po.qtyCols, po.extra); }).then(function(res) {
     setBusy('tx-run', false, '数量を書き込んだ表をダウンロード');
     var a = document.createElement('a'), name = po.file.name.replace(/\.xls[xm]$/i, '') + (po.tag || '_在庫反映_') + todayStr().replace(/-/g, '') + '.xlsx';
     a.href = URL.createObjectURL(res.blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(function() { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
-    $('tx-log').textContent += '\n→ ' + res.n + ' 行の数量を書き込み、「' + name + '」を保存しました。金額と合計はExcelで開いたときに計算し直されます。'; toast('表を作成しました');
+    $('tx-log').textContent += '\n→ ' + res.n + ' 行の数量を書き込み、「' + name + '」を保存しました。' + (po.extra ? '表に行がない ' + (po.extra.length - 1) + ' 件は、シート「' + EXTRA_SHEET + '」に入れました。' : '') + '金額と合計はExcelで開いたときに計算し直されます。'; toast('表を作成しました');
   }).catch(function(e) { setBusy('tx-run', false, '数量を書き込んだ表をダウンロード'); $('tx-log').textContent += '\n失敗しました: ' + (e.message || e); });
 });
 
