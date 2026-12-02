@@ -169,7 +169,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.02b</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.02c</small></div>
   <div class="user"><select id="font-size" title="文字の大きさ"><option value="">文字：標準</option><option value="l">文字：大</option><option value="xl">文字：特大</option></select><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -320,11 +320,13 @@
       </div>
 
       <div class="card">
-        <h2>確定する</h2>
-        <div class="muted" style="margin-bottom:10px">確定すると、数えた製品の在庫が「数えた数」に置き換わります。数えなかった製品は、確定の画面で「0にする」を選んだものだけ0になり、それ以外は今の在庫数のままです。</div>
-        <div class="muted" style="margin-bottom:10px">確定すると、この棚卸にはもう入力できません。<strong>途中経過を出したいだけなら確定は不要です。</strong>「棚卸表をExcel出力」か、下の「棚卸資産の表」の②で、いま入力してある分だけをいつでも書き出せます。</div>
+        <h2>在庫に反映する</h2>
+        <div class="muted" style="margin-bottom:10px"><strong>在庫に反映（棚卸は続ける）</strong>：いま入力されている数を在庫に入れます。棚卸は締めないので、そのあとも入力でき、あとから数えた分は次の反映で在庫に<strong>足されます</strong>。何度でも押せます。</div>
+        <div class="muted" style="margin-bottom:10px"><strong>棚卸を締める</strong>：全員が数え終わったら最後に1回だけ押します。締めると、この棚卸にはもう入力できません。数えなかった製品を0にするかどうかは、このとき選びます。</div>
+        <div class="muted" style="margin-bottom:10px">途中経過をExcelに出すだけなら、反映も締めも不要です（「棚卸表をExcel出力」か、下の「棚卸資産の表」の②）。</div>
         <div class="row">
-          <button id="take-commit" class="btn primary">棚卸を確定して在庫に反映</button>
+          <button id="take-reflect" class="btn primary">在庫に反映（棚卸は続ける）</button>
+          <button id="take-commit" class="btn">棚卸を締める</button>
           <button id="take-export" class="btn">棚卸表をExcel出力</button>
           <button id="take-cancel" class="btn danger fix">この棚卸を中止</button>
         </div>
@@ -658,12 +660,12 @@
 <!-- 棚卸：確定 -->
 <div class="modal-bg" id="tkc-modal">
   <div class="modal" style="max-width:640px">
-    <h3>棚卸を確定して在庫に反映</h3>
-    <div class="msg err" style="display:block;margin-bottom:10px"><strong>注意：確定は取り消せません。</strong>確定すると、数えた数が最新の在庫数になり、全員この棚卸に入力できなくなります。数え終わっていない人がいないか確認してください。</div>
+    <h3 id="tkc-title">棚卸を締める</h3>
+    <div class="msg err" id="tkc-warn" style="display:block;margin-bottom:10px"></div>
     <div id="tkc-body"></div>
     <div style="margin-top:12px"><label class="f">調整の日付（履歴に残る日付）</label><input type="date" id="tkc-date"></div>
     <div id="tkc-msg" class="msg"></div>
-    <div class="actions"><button class="btn" id="tkc-cancel">戻る</button><button class="btn primary" id="tkc-run">この内容で確定する</button></div>
+    <div class="actions"><button class="btn" id="tkc-cancel">戻る</button><button class="btn primary" id="tkc-run">この内容で棚卸を締める</button></div>
   </div>
 </div>
 
@@ -1216,11 +1218,13 @@ function takeTotals() {
   var m = {};
   state.counts.forEach(function(c) {
     if (c.product_id == null) return;
-    var t = m[c.product_id] || (m[c.product_id] = { total: 0, n: 0, first: c.created_at });
-    t.total += c.qty; t.n++; if (c.created_at < t.first) t.first = c.created_at;
+    var t = m[c.product_id] || (m[c.product_id] = { total: 0, n: 0, first: c.created_at, done: 0, pend: 0, pendN: 0 });
+    t.total += c.qty; t.n++; if (c.applied_at) t.done++; else { t.pend += c.qty; t.pendN++; } if (c.created_at < t.first) t.first = c.created_at;
   });
   return m;
 }
+// まだ在庫に反映していない分の差：一度も反映していない製品は「数えた合計 − 帳簿」、反映済みの製品は「あとから追加で数えた分」
+function takeDiff(t, book) { return t.done ? t.pend : t.total - book; }
 function diffHtml(d) { return d === 0 ? '<span class="muted">0</span>' : '<strong style="color:' + (d > 0 ? 'var(--in)' : 'var(--danger)') + '">' + (d > 0 ? '+' : '') + d + '</strong>'; }
 var takeListSig = '', TAKE_ROWS_MAX = 80;
 function renderTake() {
@@ -1245,7 +1249,7 @@ function renderTake() {
   if (takeListSig !== sig) { takeListSig = sig; $('take-product-list').innerHTML = targets.map(function(p) { return '<option value="' + esc(plabel(p)) + '">'; }).join(''); }
   var q = $('take-q').value.trim().toLowerCase(), f = $('take-filter').value, nCounted = 0, nDiff = 0;
   var rows = targets.map(function(p) {
-    var t = tot[p.id], book = stockOf(p.id), diff = t ? t.total - book : null;
+    var t = tot[p.id], book = stockOf(p.id), diff = t ? takeDiff(t, book) : null;
     if (t) { nCounted++; if (diff !== 0) nDiff++; }
     return { p: p, t: t, book: book, diff: diff };
   });
@@ -1265,7 +1269,7 @@ function renderTake() {
   }
   tb.innerHTML = shown.length ? shown.map(function(r) {
     return '<tr' + (r.t ? '' : ' style="opacity:.75"') + '><td><strong>' + esc(r.p.code) + '</strong>' + (r.p.active ? '' : ' <span class="pill gray">廃番</span>') + '<span class="sub-sm only-sm">' + esc(r.p.name) + '</span></td><td class="hide-sm">' + esc(r.p.name) + '</td>' +
-      '<td class="num">' + (prevOf(r.p.id) == null ? '<span class="muted">–</span>' : prevOf(r.p.id)) + '</td><td class="num">' + r.book + '</td><td class="num">' + (r.t ? '<span class="stock-big">' + r.t.total + '</span>' : '<span class="muted">未</span>') + '</td><td class="num">' + (r.t ? diffHtml(r.diff) : '') + '</td>' +
+      '<td class="num">' + (prevOf(r.p.id) == null ? '<span class="muted">–</span>' : prevOf(r.p.id)) + '</td><td class="num">' + r.book + '</td><td class="num">' + (r.t ? '<span class="stock-big">' + r.t.total + '</span>' : '<span class="muted">未</span>') + '</td><td class="num">' + (r.t ? (r.t.done && !r.t.pendN ? '<span class="pill gray">反映済</span>' : diffHtml(r.diff) + (r.t.done ? '<div class="muted" style="font-size:11px">追加分</div>' : '')) : '') + '</td>' +
       '<td>' + (r.t ? '<button class="btn sm" data-tkd="' + r.p.id + '">内訳 ' + r.t.n + '</button>' : '<button class="btn sm" data-tkin="' + r.p.id + '">数える</button>' + (prevOf(r.p.id) != null ? ' <button class="btn sm" data-tksame="' + r.p.id + '" title="前回と同じ数（' + prevOf(r.p.id) + '）を入れる">同じ</button>' : '')) + '</td></tr>';
   }).join('') + (total > shown.length ? '<tr><td colspan="7" class="muted">ほか ' + (total - shown.length) + ' 件。型番や品名で検索すると表示されます。</td></tr>' : '') : '<tr><td colspan="7" class="muted">該当する製品がありません。</td></tr>';
   tb.querySelectorAll('[data-tksame]').forEach(function(b) { b.addEventListener('click', function() {
@@ -1406,7 +1410,8 @@ function openTakeDetail(pid) {
   var total = list.reduce(function(a, c) { return a + c.qty; }, 0);
   $('tkd-title').textContent = p.code + ' の入力内訳';
   $('tkd-body').innerHTML = '<div class="muted" style="margin-bottom:8px">' + esc(p.name) + '　帳簿 ' + stockOf(pid) + ' ／ 数えた合計 <strong>' + total + '</strong></div><table><thead><tr><th>入力</th><th class="num">数</th><th>場所・メモ</th><th></th></tr></thead><tbody>' +
-    list.map(function(c) { return '<tr><td>' + fmtDT(c.created_at) + '<div class="muted" style="font-size:11px">' + esc(String(c.created_by).split('@')[0]) + '</div></td><td class="num"><strong>' + c.qty + '</strong></td><td>' + esc(c.place) + takePhotoBtn(c) + '</td><td><button class="btn sm danger" data-tkdel="' + c.id + '">取消</button></td></tr>'; }).join('') + '</tbody></table>';
+    list.map(function(c) { return '<tr><td>' + fmtDT(c.created_at) + '<div class="muted" style="font-size:11px">' + esc(String(c.created_by).split('@')[0]) + '</div></td><td class="num"><strong>' + c.qty + '</strong></td><td>' + esc(c.place) + takePhotoBtn(c) + '</td><td>' + (c.applied_at ? '<span class="pill gray" title="' + fmtDT(c.applied_at) + ' に在庫へ反映">反映済</span>' : '<button class="btn sm danger" data-tkdel="' + c.id + '">取消</button>') + '</td></tr>'; }).join('') + '</tbody></table>' +
+    (list.some(function(c) { return c.applied_at; }) ? '<div class="muted" style="margin-top:8px">「反映済」の入力はすでに在庫に入っているため取り消せません。数を直すときは、入出庫の「調整」で直してください。あとから追加で数えた分は、次の「在庫に反映」で在庫に足されます。</div>' : '');
   bindTakePhotoBtns($('tkd-body'));
   $('tkd-body').querySelectorAll('[data-tkdel]').forEach(function(b) { b.addEventListener('click', function() { takeDeleteCount(+b.getAttribute('data-tkdel')); }); });
   $('tkd-modal').classList.add('show');
@@ -1417,73 +1422,98 @@ $('tkd-modal').addEventListener('click', function(e) { if (e.target === this) { 
 function takeDeleteCount(id) {
   var c = state.counts.find(function(x) { return x.id === id; }); if (!c) return;
   var p = c.product_id ? productById(c.product_id) : null;
+  if (c.applied_at) { toast('この入力はすでに在庫に反映されているため、取り消せません'); return; }
   if (!confirm('この入力を取り消しますか？\n' + (p ? p.code : c.memo_code) + '：' + c.qty + (c.place ? '（' + c.place + '）' : ''))) return;
   sb.from('inv_stocktake_counts').delete().eq('id', id).then(function(r) { if (r.error) { toast('取り消せませんでした: ' + r.error.message); return; } deletePhotos(c.photos); toast('入力を取り消しました'); state.counts = state.counts.filter(function(x) { return x.id !== id; }); renderTake(); });
 }
 // 確定
 function takePlan() {
-  var tot = takeTotals(), changes = [], same = 0, left = [], late = [];
+  var tot = takeTotals(), changes = [], same = 0, left = [], late = [], done = 0;
   takeTargets().forEach(function(p) {
     var t = tot[p.id], book = stockOf(p.id);
     if (!t) { if (book !== 0) left.push({ p: p, book: book }); return; }
+    if (t.done) { // すでに反映済みの製品：あとから数えた分だけ足す
+      if (t.pendN && t.pend !== 0) changes.push({ p: p, book: book, total: book + t.pend, diff: t.pend, add: true }); else if (t.pendN) same++; else done++;
+      return;
+    }
     if (t.total === book) same++; else changes.push({ p: p, book: book, total: t.total, diff: t.total - book });
     if (state.tx.some(function(x) { return x.product_id === p.id && x.created_at > t.first; })) late.push(p.code);
   });
-  return { changes: changes, same: same, left: left, late: late, memos: state.counts.filter(function(c) { return c.product_id == null; }).length };
+  return { changes: changes, same: same, left: left, late: late, done: done, memos: state.counts.filter(function(c) { return c.product_id == null; }).length };
 }
-$('take-commit').addEventListener('click', function() {
+// 確定の画面：mode = 'reflect'（在庫に反映して棚卸は続ける）／'close'（締める）
+var tkcMode = 'close';
+var TKC = {
+  reflect: { title: '在庫に反映（棚卸は続ける）', run: 'この内容で在庫に反映する', again: 'もう一度押すと在庫に反映します', busy: '反映中...',
+    warn: '<strong>注意：在庫への反映は取り消せません。</strong>いま入力されている数が在庫に入ります。棚卸は締めないので、このあとも全員が入力を続けられます。あとから追加で数えた分は、次に反映したときに在庫に足されます。',
+    arm: '反映すると、下の内容で在庫数が変わります。反映した入力は取り消せなくなります（あとから数えた分は追加できます）。内容に間違いがなければ、もう一度押してください。' },
+  close: { title: '棚卸を締める（最後に1回）', run: 'この内容で棚卸を締める', again: 'もう一度押すと棚卸を締めます', busy: '確定中...',
+    warn: '<strong>注意：締めると取り消せません。</strong>まだ反映していない入力を在庫に反映し、全員この棚卸に入力できなくなります。数え終わっていない人がいないか確認してください。途中で在庫に入れたいだけなら「在庫に反映（棚卸は続ける）」を使ってください。',
+    arm: '締めると、この棚卸にはもう入力できません。取り消すボタンはありません。内容に間違いがなければ、もう一度押してください。' }
+};
+function openTakeCommit(mode) {
   if (!state.take) return;
-  setBusy('take-commit', true, '最新の状態を確認中...');
+  var btn = mode === 'reflect' ? 'take-reflect' : 'take-commit', label = $(btn).textContent;
+  setBusy(btn, true, '最新の状態を確認中...');
   loadAll().then(function() {
-    setBusy('take-commit', false, '棚卸を確定して在庫に反映');
+    setBusy(btn, false, label);
     if (!state.take) return;
-    var pl = takePlan(), h = '';
-    h += '<div style="font-weight:700;margin-bottom:6px">在庫が変わる製品：' + pl.changes.length + ' 件' + (pl.same ? '　<span class="muted">（帳簿どおり：' + pl.same + ' 件）</span>' : '') + '</div>';
-    if (pl.changes.length) h += '<div class="tbl-wrap" style="max-height:32vh"><table><thead><tr><th>型番</th><th class="num">帳簿</th><th class="num">数えた数</th><th class="num">差</th></tr></thead><tbody>' + pl.changes.map(function(c) { return '<tr><td><strong>' + esc(c.p.code) + '</strong></td><td class="num">' + c.book + '</td><td class="num"><strong>' + c.total + '</strong></td><td class="num">' + diffHtml(c.diff) + '</td></tr>'; }).join('') + '</tbody></table></div>';
-    if (pl.late.length) h += '<div class="msg err" style="display:block">数えたあとに入出庫が登録された製品があります：' + esc(pl.late.join('、')) + '。数えた数にその入出庫が反映されているか確認してください（数えた後に出荷した分は、数えた数から引かれていません）。</div>';
-    if (pl.left.length) {
-      h += '<div style="font-weight:700;margin:12px 0 4px">数えなかった製品：' + pl.left.length + ' 件</div><div class="muted" style="margin-bottom:6px">チェックした製品だけ在庫を0にします。チェックしなければ今の在庫数のまま残ります。</div>' +
+    tkcMode = mode; var T = TKC[mode], pl = takePlan(), h = '';
+    $('tkc-title').textContent = T.title; $('tkc-warn').innerHTML = T.warn;
+    h += '<div style="font-weight:700;margin-bottom:6px">在庫が変わる製品：' + pl.changes.length + ' 件' + (pl.same ? '　<span class="muted">（帳簿どおり：' + pl.same + ' 件）</span>' : '') + (pl.done ? '　<span class="muted">（反映済み：' + pl.done + ' 件）</span>' : '') + '</div>';
+    if (pl.changes.length) h += '<div class="tbl-wrap" style="max-height:32vh"><table><thead><tr><th>型番</th><th class="num">帳簿</th><th class="num">反映後</th><th class="num">差</th></tr></thead><tbody>' + pl.changes.map(function(c) { return '<tr><td>' + esc(plabel(c.p)) + (c.add ? ' <span class="pill gray">追加分</span>' : '') + '</td><td class="num">' + c.book + '</td><td class="num"><strong>' + c.total + '</strong></td><td class="num">' + diffHtml(c.diff) + '</td></tr>'; }).join('') + '</tbody></table></div>';
+    if (pl.late.length) h += '<div class="msg err" style="display:block">数えたあとに入出庫が登録された製品があります：' + esc(pl.late.join('、')) + '。数えた数にその入出庫が含まれているか確認してください（在庫は数えた数に置き換わります）。</div>';
+    if (mode === 'close' && pl.left.length) {
+      h += '<div style="font-weight:700;margin:12px 0 4px">数えなかった製品：' + pl.left.length + ' 件</div><div class="muted" style="margin-bottom:6px">チェックした製品だけ在庫を0にします。チェックしない製品は今の在庫数のままです。</div>' +
         '<label style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><input type="checkbox" id="tkc-all"> すべてチェック</label>' +
-        '<div class="tbl-wrap" style="max-height:26vh"><table><tbody>' + pl.left.map(function(l) { return '<tr><td style="width:36px"><input type="checkbox" class="tkc-zero" value="' + l.p.id + '"></td><td><strong>' + esc(l.p.code) + '</strong> <span class="muted">' + esc(l.p.name) + '</span></td><td class="num">帳簿 ' + l.book + '</td></tr>'; }).join('') + '</tbody></table></div>';
+        '<div class="tbl-wrap" style="max-height:26vh"><table><tbody>' + pl.left.map(function(l) { return '<tr><td style="width:36px"><input type="checkbox" class="tkc-zero" value="' + l.p.id + '"></td><td>' + esc(plabel(l.p)) + '</td><td class="num">帳簿 ' + l.book + '</td></tr>'; }).join('') + '</tbody></table></div>';
     }
+    if (mode === 'reflect' && pl.left.length) h += '<div class="muted" style="margin-top:10px">まだ数えていない製品 ' + pl.left.length + ' 件は、今の在庫数のままです。</div>';
     if (pl.memos) h += '<div class="muted" style="margin-top:10px">登録しなかった品のメモ ' + pl.memos + ' 件は在庫には反映されません。</div>';
     $('tkc-body').innerHTML = h; $('tkc-date').value = todayStr(); showMsg('tkc-msg', '', '');
     var all = $('tkc-all'); if (all) all.addEventListener('change', function() { $('tkc-body').querySelectorAll('.tkc-zero').forEach(function(x) { x.checked = all.checked; }); });
     tkcDisarm(); $('tkc-modal').classList.add('show');
   });
-});
+}
+$('take-commit').addEventListener('click', function() { openTakeCommit('close'); });
+$('take-reflect').addEventListener('click', function() { openTakeCommit('reflect'); });
 var tkcArmed = false, tkcTimer = null, tkcAt = 0;
-function tkcDisarm() { tkcArmed = false; clearTimeout(tkcTimer); var b = $('tkc-run'); b.textContent = 'この内容で確定する'; b.classList.remove('danger'); b.classList.add('primary'); }
+function tkcDisarm() { tkcArmed = false; clearTimeout(tkcTimer); var b = $('tkc-run'); b.textContent = TKC[tkcMode].run; b.classList.remove('danger'); b.classList.add('primary'); }
 $('tkc-cancel').addEventListener('click', function() { tkcDisarm(); $('tkc-modal').classList.remove('show'); });
 $('tkc-run').addEventListener('click', function() {
   if (!state.take) return;
-  var zero = []; $('tkc-body').querySelectorAll('.tkc-zero').forEach(function(x) { if (x.checked) zero.push(+x.value); });
-  if (!state.counts.some(function(c) { return c.product_id != null; }) && !zero.length) { showMsg('tkc-msg', 'まだ何も数えていません。', 'err'); return; }
-  // 2回押しで確定：1回目は注意を出してボタンを赤に変えるだけ。数秒以内にもう一度押したときだけ確定する
+  var T = TKC[tkcMode], zero = []; $('tkc-body').querySelectorAll('.tkc-zero').forEach(function(x) { if (x.checked) zero.push(+x.value); });
+  if (tkcMode === 'reflect' && !state.counts.some(function(c) { return c.product_id != null && !c.applied_at; })) { showMsg('tkc-msg', 'まだ在庫に反映していない入力はありません。', 'err'); return; }
+  if (tkcMode === 'close' && !state.counts.some(function(c) { return c.product_id != null; }) && !zero.length) { showMsg('tkc-msg', 'まだ何も数えていません。', 'err'); return; }
+  // 2回押しで実行：1回目は注意を出してボタンを赤に変えるだけ。数秒以内にもう一度押したときだけ実行する
   if (!tkcArmed) {
-    tkcArmed = true; tkcAt = Date.now(); var b = $('tkc-run'); b.textContent = 'もう一度押すと確定します'; b.classList.add('danger'); b.classList.remove('primary');
-    showMsg('tkc-msg', '確定すると、数えた数がそのまま最新の在庫数になり、この棚卸にはもう入力できません。取り消すボタンはありません。内容に間違いがなければ、もう一度押してください。', 'err');
+    tkcArmed = true; tkcAt = Date.now(); var b = $('tkc-run'); b.textContent = T.again; b.classList.add('danger'); b.classList.remove('primary');
+    showMsg('tkc-msg', T.arm, 'err');
     clearTimeout(tkcTimer); tkcTimer = setTimeout(tkcDisarm, 8000); return;
   }
-  if (Date.now() - tkcAt < 800) return; // 続けて2回触れてしまっただけ（ダブルタップ）では確定しない
+  if (Date.now() - tkcAt < 800) return; // 続けて2回触れてしまっただけ（ダブルタップ）では実行しない
   tkcDisarm();
-  setBusy('tkc-run', true, '確定中...');
-  sb.rpc('inv_stocktake_commit', { p_id: state.take.id, p_date: $('tkc-date').value || todayStr(), p_zero_ids: zero }).then(function(r) {
-    setBusy('tkc-run', false, 'この内容で確定する');
-    if (r.error) { showMsg('tkc-msg', '確定できませんでした: ' + r.error.message, 'err'); return; }
-    $('tkc-modal').classList.remove('show'); toast('棚卸を確定しました（' + r.data + ' 製品の在庫を調整）');
+  setBusy('tkc-run', true, T.busy);
+  var mode = tkcMode, args = { p_id: state.take.id, p_date: $('tkc-date').value || todayStr() };
+  if (mode === 'close') args.p_zero_ids = zero;
+  sb.rpc(mode === 'reflect' ? 'inv_stocktake_reflect' : 'inv_stocktake_commit', args).then(function(r) {
+    setBusy('tkc-run', false, T.run);
+    if (r.error) { showMsg('tkc-msg', (mode === 'reflect' ? '反映' : '確定') + 'できませんでした: ' + r.error.message, 'err'); return; }
+    $('tkc-modal').classList.remove('show');
+    if (mode === 'reflect') { toast('在庫に反映しました（' + r.data + ' 製品の在庫を調整）。棚卸は続けられます'); loadAll(); return; }
+    toast('棚卸を締めました（' + r.data + ' 製品の在庫を調整）');
     loadAll().then(function() { switchView('stock'); });
   });
 });
 $('take-cancel').addEventListener('click', function() {
   if (!state.take) return;
-  if (!confirm('この棚卸を中止しますか？\nこれまでの入力は在庫に反映されず、この棚卸には追加入力できなくなります。')) return;
+  if (!confirm('この棚卸を中止しますか？\n' + (state.counts.some(function(c) { return c.applied_at; }) ? 'すでに「在庫に反映」した分はそのまま在庫に残ります（元には戻りません）。まだ反映していない入力は在庫に反映されず、' : 'これまでの入力は在庫に反映されず、') + 'この棚卸には追加入力できなくなります。')) return;
   sb.from('inv_stocktakes').update({ status: 'cancelled', closed_by: state.user.email, closed_at: new Date().toISOString() }).eq('id', state.take.id).then(function(r) { if (r.error) { toast('中止できませんでした: ' + r.error.message); return; } toast('棚卸を中止しました'); loadTake(); });
 });
 $('take-export').addEventListener('click', function() {
   var tot = takeTotals();
-  var sum = takeTargets().map(function(p) { var t = tot[p.id], book = stockOf(p.id); return { '型番': p.code, '品名': p.name, 'カテゴリ': p.category, '前回': prevOf(p.id) == null ? '' : prevOf(p.id), '帳簿在庫': book, '数えた数': t ? t.total : '', '差': t ? t.total - book : '', '入力回数': t ? t.n : 0, '状態': t ? '数えた' : '未' }; });
-  var det = state.counts.slice().reverse().map(function(c) { var p = c.product_id ? productById(c.product_id) || {} : {}; return { '入力日時': fmtDT(c.created_at), '型番': c.product_id ? p.code : '', '品名': c.product_id ? p.name : '', '登録なしの名前': c.memo_code, '数': c.qty, '場所・メモ': c.place, '写真枚数': (c.photos || []).length, '入力者': c.created_by }; });
+  var sum = takeTargets().map(function(p) { var t = tot[p.id], book = stockOf(p.id); return { '型番': p.code, '品名': p.name, 'カテゴリ': p.category, '前回': prevOf(p.id) == null ? '' : prevOf(p.id), '帳簿在庫': book, '数えた数': t ? t.total : '', '差（未反映分）': t ? takeDiff(t, book) : '', '入力回数': t ? t.n : 0, '状態': t ? (t.done ? (t.pendN ? '反映済＋追加あり' : '反映済') : '数えた') : '未' }; });
+  var det = state.counts.slice().reverse().map(function(c) { var p = c.product_id ? productById(c.product_id) || {} : {}; return { '入力日時': fmtDT(c.created_at), '型番': c.product_id ? p.code : '', '品名': c.product_id ? p.name : '', '登録なしの名前': c.memo_code, '数': c.qty, '場所・メモ': c.place, '写真枚数': (c.photos || []).length, '入力者': c.created_by, '在庫に反映': c.applied_at ? fmtDT(c.applied_at) : '' }; });
   download(wbOf([{ name: '棚卸表', rows: sum }, { name: '入力明細', rows: det }]), '棚卸表');
 });
 // 声で入力（製品と数を埋めるだけ。追加は手で押す）
