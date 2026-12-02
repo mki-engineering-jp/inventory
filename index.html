@@ -169,7 +169,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.01u</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.02a</small></div>
   <div class="user"><select id="font-size" title="文字の大きさ"><option value="">文字：標準</option><option value="l">文字：大</option><option value="xl">文字：特大</option></select><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -322,6 +322,7 @@
       <div class="card">
         <h2>確定する</h2>
         <div class="muted" style="margin-bottom:10px">確定すると、数えた製品の在庫が「数えた数」に置き換わります。数えなかった製品は、確定の画面で「0にする」を選んだものだけ0になり、それ以外は今の在庫数のままです。</div>
+        <div class="muted" style="margin-bottom:10px">確定すると、この棚卸にはもう入力できません。<strong>途中経過を出したいだけなら確定は不要です。</strong>「棚卸表をExcel出力」か、下の「棚卸資産の表」の②で、いま入力してある分だけをいつでも書き出せます。</div>
         <div class="row">
           <button id="take-commit" class="btn primary">棚卸を確定して在庫に反映</button>
           <button id="take-export" class="btn">棚卸表をExcel出力</button>
@@ -353,7 +354,8 @@
       </div>
       <div style="border:1px solid var(--line);border-radius:10px;padding:12px">
         <div style="font-weight:700;margin-bottom:6px">② 表に書き出す（在庫ツール → 表）</div>
-        <div class="muted" style="margin-bottom:8px">表のファイル（前回のものでも可）を選ぶと、今の在庫数を「数量」欄に書き込んだファイルを作ります。書式・単価・ほかの欄はそのままです。棚卸を「確定」してから使ってください。</div>
+        <div class="muted" style="margin-bottom:8px">表のファイル（前回のものでも可）を選ぶと、「数量」欄に数字を書き込んだファイルを作ります。書式・単価・ほかの欄はそのままです。<strong>棚卸の途中でも、確定せずに、その時点までに数えた分を書き出せます</strong>（何度でも出せます。入力は続けられます）。</div>
+        <div id="tx-mode-wrap" class="hidden" style="margin-bottom:8px"><label class="f">書き込む数字（棚卸が進行中）</label><select id="tx-mode"><option value="count-blank">数えた数（まだ数えていない行は空欄にする）</option><option value="count-keep">数えた数（まだ数えていない行は表の数字のまま）</option><option value="stock">在庫ツールの今の在庫数（数えた数は入りません）</option></select></div>
         <input type="file" id="tx-file" accept=".xlsx,.xlsm" style="max-width:100%">
         <div id="tx-log" class="import-log hidden" style="margin-top:8px"></div>
         <button id="tx-run" class="btn primary hidden" style="margin-top:8px">数量を書き込んだ表をダウンロード</button>
@@ -1222,6 +1224,7 @@ function takeTotals() {
 function diffHtml(d) { return d === 0 ? '<span class="muted">0</span>' : '<strong style="color:' + (d > 0 ? 'var(--in)' : 'var(--danger)') + '">' + (d > 0 ? '+' : '') + d + '</strong>'; }
 var takeListSig = '', TAKE_ROWS_MAX = 80;
 function renderTake() {
+  var txw = $('tx-mode-wrap'); if (txw) txw.classList.toggle('hidden', !state.take);
   if (!$('view-take')) return;
   var open = !!state.take;
   $('take-none').classList.toggle('hidden', open); $('take-open').classList.toggle('hidden', !open);
@@ -1817,7 +1820,8 @@ function fillSheetXml(xml, edits, qtyCols) {
     if (!cell) { cell = doc.createElementNS(ns, 'c'); cell.setAttribute('r', addr); row.insertBefore(cell, before); }
     while (cell.firstChild) cell.removeChild(cell.firstChild);
     cell.removeAttribute('t');
-    var v = doc.createElementNS(ns, 'v'); v.textContent = String(edits[addr]); cell.appendChild(v); n++;
+    if (edits[addr] != null) { var v = doc.createElementNS(ns, 'v'); v.textContent = String(edits[addr]); cell.appendChild(v); }
+    n++;
   });
   // 金額・合計などの数式セルは、保存されている古い計算結果を消しておく（どの表計算ソフトで開いても計算し直されるように）。数量の列は触らない
   var fs = doc.getElementsByTagNameNS(ns, 'f');
@@ -1856,41 +1860,65 @@ function fillTakeFormFile(buf, sheetName, edits, qtyCols) {
     });
   });
 }
-function planTakeFormOut(form) {
+// mode: 'stock'=在庫ツールの今の在庫数 / 'count-blank'=進行中の棚卸で数えた数（数えていない行は空欄） / 'count-keep'=同（数えていない行は表の数字のまま）
+function planTakeFormOut(form, mode) {
   matchTakeForm(form);
-  var edits = {}, used = {}, un = [], dup = [], neg = [];
+  var edits = {}, used = {}, un = [], dup = [], neg = [], byCount = (mode === 'count-blank' || mode === 'count-keep') && !!state.take, tot = byCount ? takeTotals() : null, counted = 0, uncounted = 0;
   form.rows.forEach(function(r) {
     if (!r.product) { un.push(r.label); return; }
     // 同じ品が表に2行以上あるとき：1行目に在庫の合計を書き、2行目以降は 0 にする（前の数字を残すと二重に数えてしまうため）
+    if (used[r.product.id] && byCount && !tot[r.product.id]) { uncounted++; if (mode === 'count-blank') edits[r.qtyAddr] = null; return; }
     if (used[r.product.id]) { dup.push(r.label + '（' + r.page.no + 'ページ）'); edits[r.qtyAddr] = 0; return; }
+    if (byCount) {
+      used[r.product.id] = 1; var t = tot[r.product.id];
+      if (t) { edits[r.qtyAddr] = t.total; counted++; } else { uncounted++; if (mode === 'count-blank') edits[r.qtyAddr] = null; }
+      return;
+    }
     used[r.product.id] = 1; var s = stockOf(r.product.id); edits[r.qtyAddr] = s; if (s < 0) neg.push(r.product.code + '=' + s);
   });
+  if (byCount) {
+    var miss = Object.keys(tot).filter(function(id) { return !used[id]; }).map(function(id) { var p = productById(+id) || {}; return { code: p.code, stock: tot[id].total }; });
+    return { edits: edits, un: un, dup: dup, neg: [], missing: miss, byCount: true, counted: counted, uncounted: uncounted };
+  }
   var missing = state.stock.filter(function(s) { return s.kind !== 'kit' && s.stock !== 0 && !used[s.id]; });
   return { edits: edits, un: un, dup: dup, neg: neg, missing: missing };
 }
 var pendingOut = null;
-$('tx-file').addEventListener('change', function() {
-  var f = $('tx-file').files[0]; $('tx-run').classList.add('hidden'); pendingOut = null; if (!f) { $('tx-log').classList.add('hidden'); return; }
+function txMode() { return state.take ? $('tx-mode').value : 'stock'; }
+function txPlan() {
+  var f = $('tx-file').files[0]; $('tx-run').classList.add('hidden'); pendingOut = null;
+  $('tx-mode-wrap').classList.toggle('hidden', !state.take);
+  if (!f) { $('tx-log').classList.add('hidden'); return; }
   if (!/\.xls[xm]$/i.test(f.name)) { formLog('tx-log', ['.xlsx 形式のファイルを選んでください（古い .xls は、Excelで .xlsx に保存し直してください）。']); return; }
   loadAll().then(function() { return readWorkbook(f); }).then(function(wb) {
     var form = parseTakeForm(wb); if (form.err) { formLog('tx-log', [form.err]); return; }
-    var pl = planTakeFormOut(form), n = Object.keys(pl.edits).length;
-    var L = ['シート「' + form.sheet + '」：' + form.pages.length + ' ページ、品名のある行 ' + form.rows.length + ' 行', '・今の在庫数を書き込む：' + n + ' 行'];
-    if (state.take) L.push('※ 棚卸が進行中です。書き込まれるのは「確定」済みの在庫数です。数えた数を反映するには、先に確定してください。');
+    $('tx-mode-wrap').classList.toggle('hidden', !state.take);
+    var mode = txMode(), pl = planTakeFormOut(form, mode), n = Object.keys(pl.edits).length;
+    var L = ['シート「' + form.sheet + '」：' + form.pages.length + ' ページ、品名のある行 ' + form.rows.length + ' 行'];
+    if (pl.byCount) {
+      L.push('・棚卸の途中経過を書き込みます（棚卸は確定されません。このあとも入力を続けられます）');
+      L.push('・数えた数を書き込む：' + pl.counted + ' 行');
+      L.push('・まだ数えていない：' + pl.uncounted + ' 行 → ' + (mode === 'count-blank' ? '数量を空欄にします' : '表の数字をそのまま残します（前回の数字のままなので注意）'));
+    } else {
+      L.push('・今の在庫数を書き込む：' + n + ' 行');
+      if (state.take) L.push('※ 棚卸が進行中です。書き込まれるのは在庫ツールの今の在庫数で、数えた数ではありません。');
+    }
     if (pl.un.length) L.push('※ 在庫ツールに登録がなく、数量をそのまま残す行：' + pl.un.length + ' 行（型番ちがいの可能性があります。①の「表を読み取る」で確認できます）\n　' + pl.un.join('、'));
-    if (pl.dup.length) L.push('※ 同じ品が表に2行以上あります。1行目に在庫の合計を書き、2行目以降は 0 にします（行ごとに分けたいときは、書き出したあと Excel で直してください）：' + pl.dup.length + ' 行\n　' + pl.dup.join('、'));
+    if (pl.dup.length) L.push('※ 同じ品が表に2行以上あります。1行目に' + (pl.byCount ? '数えた数' : '在庫') + 'の合計を書き、2行目以降は 0 にします（行ごとに分けたいときは、書き出したあと Excel で直してください）：' + pl.dup.length + ' 行\n　' + pl.dup.join('、'));
     if (pl.neg.length) L.push('※ 在庫がマイナスの製品があります：' + pl.neg.join('、'));
-    if (pl.missing.length) L.push('※ 在庫があるのに表に行がない製品：' + pl.missing.length + ' 件（' + pl.missing.map(function(s) { return s.code + '=' + s.stock; }).join('、') + '）。表に行を足すか、型番ちがいでないか確認してください。');
+    if (pl.missing.length) L.push(pl.byCount ? '※ 数えたのに表に行がない製品：' + pl.missing.length + ' 件（' + pl.missing.map(function(s) { return s.code; }).join('、') + '）。表には書き込まれません。表に行を足すか、型番ちがいでないか確認してください。' : '※ 在庫があるのに表に行がない製品：' + pl.missing.length + ' 件（' + pl.missing.map(function(s) { return s.code + '=' + s.stock; }).join('、') + '）。表に行を足すか、型番ちがいでないか確認してください。');
     formLog('tx-log', L);
-    if (n) { var qc = {}; form.pages.forEach(function(p) { if (p.qtyCol >= 0) qc[p.qtyCol + 1] = 1; }); pendingOut = { file: f, sheet: form.sheet, edits: pl.edits, qtyCols: qc }; $('tx-run').classList.remove('hidden'); }
+    if (n) { var qc = {}; form.pages.forEach(function(p) { if (p.qtyCol >= 0) qc[p.qtyCol + 1] = 1; }); pendingOut = { file: f, sheet: form.sheet, edits: pl.edits, qtyCols: qc, tag: pl.byCount ? '_棚卸途中_' : '_在庫反映_' }; $('tx-run').classList.remove('hidden'); }
   }).catch(function(e) { formLog('tx-log', ['読み取れませんでした: ' + (e.message || e)]); });
-});
+}
+$('tx-file').addEventListener('change', txPlan);
+$('tx-mode').addEventListener('change', txPlan);
 $('tx-run').addEventListener('click', function() {
   if (!pendingOut) return; var po = pendingOut;
   setBusy('tx-run', true, '作成中...');
   loadScript(JSZIP_URL).then(function() { return po.file.arrayBuffer(); }).then(function(buf) { return fillTakeFormFile(buf, po.sheet, po.edits, po.qtyCols); }).then(function(res) {
     setBusy('tx-run', false, '数量を書き込んだ表をダウンロード');
-    var a = document.createElement('a'), name = po.file.name.replace(/\.xls[xm]$/i, '') + '_在庫反映_' + todayStr().replace(/-/g, '') + '.xlsx';
+    var a = document.createElement('a'), name = po.file.name.replace(/\.xls[xm]$/i, '') + (po.tag || '_在庫反映_') + todayStr().replace(/-/g, '') + '.xlsx';
     a.href = URL.createObjectURL(res.blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(function() { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
     $('tx-log').textContent += '\n→ ' + res.n + ' 行の数量を書き込み、「' + name + '」を保存しました。金額と合計はExcelで開いたときに計算し直されます。'; toast('表を作成しました');
   }).catch(function(e) { setBusy('tx-run', false, '数量を書き込んだ表をダウンロード'); $('tx-log').textContent += '\n失敗しました: ' + (e.message || e); });
