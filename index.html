@@ -169,7 +169,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.02c</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.03a</small></div>
   <div class="user"><select id="font-size" title="文字の大きさ"><option value="">文字：標準</option><option value="l">文字：大</option><option value="xl">文字：特大</option></select><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -1837,7 +1837,7 @@ var JSZIP_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.j
 function loadScript(url) { return new Promise(function(res, rej) { if (window.JSZip) return res(); var s = document.createElement('script'); s.src = url; s.onload = function() { res(); }; s.onerror = function() { rej(new Error('書き出し用の部品を読み込めませんでした（ネット接続を確認してください）')); }; document.head.appendChild(s); }); }
 function colNum(ref) { var m = ref.match(/^[A-Z]+/)[0], n = 0; for (var i = 0; i < m.length; i++) n = n * 26 + (m.charCodeAt(i) - 64); return n; }
 var XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
-function fillSheetXml(xml, edits, qtyCols) {
+function fillSheetXml(xml, edits, qtyCols, restyle) {
   var doc = new DOMParser().parseFromString(xml, 'application/xml');
   if (doc.getElementsByTagName('parsererror').length) throw new Error('表の中身を解釈できませんでした。');
   var ns = doc.documentElement.namespaceURI, rows = {}, rl = doc.getElementsByTagNameNS(ns, 'row');
@@ -1850,7 +1850,11 @@ function fillSheetXml(xml, edits, qtyCols) {
     if (!cell) { cell = doc.createElementNS(ns, 'c'); cell.setAttribute('r', addr); row.insertBefore(cell, before); }
     while (cell.firstChild) cell.removeChild(cell.firstChild);
     cell.removeAttribute('t');
-    if (edits[addr] != null) { var v = doc.createElementNS(ns, 'v'); v.textContent = String(edits[addr]); cell.appendChild(v); }
+    if (edits[addr] != null) {
+      var v = doc.createElementNS(ns, 'v'); v.textContent = String(edits[addr]); cell.appendChild(v);
+      // 数字を書き込んだセルは黒文字にする（入力用の表は未入力が赤文字のため、入力済みと見分けられるように）
+      if (restyle) { var s2 = restyle(cell.getAttribute('s') || '0'); if (s2 != null) cell.setAttribute('s', s2); }
+    }
     n++;
   });
   // 金額・合計などの数式セルは、保存されている古い計算結果を消しておく（どの表計算ソフトで開いても計算し直されるように）。数量の列は触らない
@@ -1889,6 +1893,31 @@ function extraSheetXml(rows) {
   });
   return x + '</sheetData></worksheet>';
 }
+// 文字色だけ黒にした書式を styles.xml に足して、その番号を返す関数を作る（ほかの書式はそのまま）
+function blackStyler(stylesXml) {
+  var doc = new DOMParser().parseFromString(stylesXml, 'application/xml');
+  if (doc.getElementsByTagName('parsererror').length) return null;
+  var ns = doc.documentElement.namespaceURI, fontsEl = doc.getElementsByTagNameNS(ns, 'fonts')[0], xfsEl = doc.getElementsByTagNameNS(ns, 'cellXfs')[0];
+  if (!fontsEl || !xfsEl) return null;
+  var kids = function(el, name) { var a = []; for (var i = 0; i < el.childNodes.length; i++) if (el.childNodes[i].localName === name) a.push(el.childNodes[i]); return a; };
+  var fonts = kids(fontsEl, 'font'), xfs = kids(xfsEl, 'xf'), cache = {}, fcache = {}, changed = false;
+  var isBlack = function(c) { if (!c) return true; var rgb = (c.getAttribute('rgb') || '').toUpperCase(); return c.getAttribute('auto') === '1' || rgb === 'FF000000' || rgb === '00000000' || rgb === '000000' || (c.getAttribute('theme') === '1' && !c.getAttribute('tint')) || c.getAttribute('indexed') === '8' || c.getAttribute('indexed') === '64'; };
+  var fn = function(s) {
+    if (s in cache) return cache[s];
+    var xf = xfs[+s]; if (!xf) return (cache[s] = null);
+    var fid = xf.getAttribute('fontId') || '0', font = fonts[+fid]; if (!font) return (cache[s] = null);
+    var col = kids(font, 'color')[0]; if (isBlack(col)) return (cache[s] = null);
+    if (!(fid in fcache)) {
+      var nf = font.cloneNode(true), nc = kids(nf, 'color')[0], bk = doc.createElementNS(ns, 'color'); bk.setAttribute('rgb', 'FF000000');
+      nf.replaceChild(bk, nc); fontsEl.appendChild(nf); fonts.push(nf); fontsEl.setAttribute('count', String(fonts.length)); fcache[fid] = String(fonts.length - 1);
+    }
+    var nx = xf.cloneNode(true); nx.setAttribute('fontId', fcache[fid]); nx.setAttribute('applyFont', '1'); xfsEl.appendChild(nx); xfs.push(nx); xfsEl.setAttribute('count', String(xfs.length)); changed = true;
+    return (cache[s] = String(xfs.length - 1));
+  };
+  fn.changed = function() { return changed; };
+  fn.xml = function() { return XML_HEAD + new XMLSerializer().serializeToString(doc).replace(/^<\?xml[^>]*\?>\s*/, ''); };
+  return fn;
+}
 function fillTakeFormFile(buf, sheetName, edits, qtyCols, extra) {
   return JSZip.loadAsync(buf).then(function(zip) {
     var get = function(p) { var f = zip.file(p); if (!f) throw new Error('表のファイル形式が想定と違います（' + p + ' がありません）。'); return f.async('string'); };
@@ -1900,8 +1929,11 @@ function fillTakeFormFile(buf, sheetName, edits, qtyCols, extra) {
       for (var j = 0; j < rels.length; j++) { if (rels[j].getAttribute('Id') === rid) target = rels[j].getAttribute('Target'); if (/calcChain/.test(rels[j].getAttribute('Type'))) calcRel = rels[j]; }
       if (!target) throw new Error('シート「' + sheetName + '」が見つかりません。');
       var path = target.charAt(0) === '/' ? target.slice(1) : 'xl/' + target;
-      return get(path).then(function(sx) {
-        var res = fillSheetXml(sx, edits, qtyCols); zip.file(path, res.xml, { createFolders: false });
+      var stFile = zip.file('xl/styles.xml');
+      return Promise.all([get(path), stFile ? stFile.async('string') : Promise.resolve(null)]).then(function(y) {
+        var sx = y[0], styler = y[1] ? blackStyler(y[1]) : null;
+        var res = fillSheetXml(sx, edits, qtyCols, styler);
+        if (styler && styler.changed()) zip.file('xl/styles.xml', styler.xml(), { createFolders: false }); zip.file(path, res.xml, { createFolders: false });
         var ctXml = x[2], relsChanged = false;
         if (extra && extra.length > 1) {
           // 別シートを足す（同じ名前のシートがすでにあれば、その中身を入れ替える）
