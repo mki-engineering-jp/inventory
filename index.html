@@ -164,12 +164,15 @@
     .sub-sm b { color: var(--text, #333); font-weight: 600; }
   }
   @media (min-width: 641px) { :root { --nav-h: 0px; } .only-sm { display: none; } }
+th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+th.sortable::after { content: attr(data-dir); margin-left: 4px; font-size: 10px; color: var(--muted); }
+th.sortable.sorted { color: var(--ink, inherit); text-decoration: underline; }
 </style>
 </head>
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.04a</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.04b</small></div>
   <div class="user"><select id="font-size" title="文字の大きさ"><option value="">文字：標準</option><option value="l">文字：大</option><option value="xl">文字：特大</option></select><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -218,16 +221,22 @@
       <div class="row" style="margin-bottom:10px">
         <input type="search" id="stock-q" placeholder="型番・品名・カテゴリで検索">
         <select id="stock-cat" class="fix" style="flex-basis:180px"><option value="">すべてのカテゴリ</option></select>
+        <label class="fix" style="display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px"><input type="checkbox" id="stock-hasonly"> 在庫ありのみ</label>
         <label class="fix" style="display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px"><input type="checkbox" id="stock-lowonly"> 発注点以下のみ</label>
         <label class="fix" style="display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px"><input type="checkbox" id="stock-inactive"> 廃番も表示</label>
+        <select id="stock-sort" class="fix" style="flex-basis:190px" title="並べ替え">
+          <option value="code:1">並び順：型番順</option><option value="stock:-1">在庫の多い順</option><option value="stock:1">在庫の少ない順</option>
+          <option value="name:1">品名順</option><option value="category:1">カテゴリ順</option><option value="last:-1">最終入出庫の新しい順</option><option value="last:1">最終入出庫の古い順</option>
+        </select>
       </div>
+      <div class="muted" id="stock-count" style="margin:-4px 0 8px;font-size:12px"></div>
       <div class="tbl-wrap">
         <table id="stock-table">
-          <thead><tr><th>型番</th><th>品名</th><th class="hide-sm">カテゴリ</th><th class="num">在庫</th><th class="num hide-sm">発注点</th><th class="hide-sm">最終入出庫</th><th></th></tr></thead>
+          <thead><tr><th class="sortable" data-sort="code">型番</th><th class="sortable" data-sort="name">品名</th><th class="hide-sm sortable" data-sort="category">カテゴリ</th><th class="num sortable" data-sort="stock">在庫</th><th class="num hide-sm sortable" data-sort="reorder">発注点</th><th class="hide-sm sortable" data-sort="last">最終入出庫</th><th></th></tr></thead>
           <tbody></tbody>
         </table>
       </div>
-      <div class="muted" style="margin-top:8px">行をタップすると、その製品の履歴を表示します。在庫数は入出庫履歴の積み上げで自動計算されます。</div>
+      <div class="muted" style="margin-top:8px">行をタップすると、その製品の履歴を表示します。見出し（型番・在庫など）を押すと並べ替えできます。在庫数は入出庫履歴の積み上げで自動計算されます。</div>
     </div>
   </section>
 
@@ -880,18 +889,48 @@ function switchView(name) {
 }
 
 // ───────────────────────── 在庫一覧 ─────────────────────────
-['stock-q', 'stock-cat', 'stock-lowonly', 'stock-inactive'].forEach(function(id) { $(id).addEventListener('input', renderStock); $(id).addEventListener('change', renderStock); });
+['stock-q', 'stock-cat', 'stock-lowonly', 'stock-inactive', 'stock-hasonly'].forEach(function(id) { $(id).addEventListener('input', renderStock); $(id).addEventListener('change', renderStock); });
+// 並べ替えと「在庫ありのみ」は、次に開いたときも同じ設定にする（この端末だけ）
+var stockSort = { key: 'code', dir: 1 };
+(function() {
+  try { var sv = JSON.parse(localStorage.getItem('inv_stock_view') || '{}'); if (sv.key) stockSort = { key: sv.key, dir: sv.dir === -1 ? -1 : 1 }; $('stock-hasonly').checked = !!sv.has; } catch (e) {}
+  var saveView = function() { try { localStorage.setItem('inv_stock_view', JSON.stringify({ key: stockSort.key, dir: stockSort.dir, has: $('stock-hasonly').checked })); } catch (e) {} };
+  $('stock-hasonly').addEventListener('change', saveView);
+  $('stock-sort').addEventListener('change', function() { var v = $('stock-sort').value.split(':'); stockSort = { key: v[0], dir: +v[1] }; saveView(); renderStock(); });
+  $('stock-table').querySelectorAll('th.sortable').forEach(function(th) {
+    th.addEventListener('click', function() {
+      var k = th.getAttribute('data-sort');
+      // 同じ見出しをもう一度押すと逆順。数や日付は、最初は多い順・新しい順
+      stockSort = stockSort.key === k ? { key: k, dir: -stockSort.dir } : { key: k, dir: (k === 'stock' || k === 'last' || k === 'reorder') ? -1 : 1 };
+      saveView(); renderStock();
+    });
+  });
+})();
+function stockSortVal(s, k) { return k === 'stock' ? s.stock : k === 'reorder' ? (s.reorder_point || 0) : k === 'last' ? (s.last_tx_date || '') : k === 'name' ? String(s.name || '') : k === 'category' ? String(s.category || '') : String(s.code || ''); }
 function renderStock() {
-  var q = $('stock-q').value.trim().toLowerCase(), cat = $('stock-cat').value, lowOnly = $('stock-lowonly').checked, showInactive = $('stock-inactive').checked;
+  var q = $('stock-q').value.trim().toLowerCase(), cat = $('stock-cat').value, lowOnly = $('stock-lowonly').checked, showInactive = $('stock-inactive').checked, hasOnly = $('stock-hasonly').checked;
   var cats = {}; state.products.forEach(function(p) { if (p.category) cats[p.category] = 1; });
   var sel = $('stock-cat'); var cur = sel.value; sel.innerHTML = '<option value="">すべてのカテゴリ</option>' + Object.keys(cats).sort().map(function(c) { return '<option' + (c === cur ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('');
   var rows = state.stock.filter(function(s) {
     if (!showInactive && !s.active) return false;
     if (cat && s.category !== cat) return false;
     if (lowOnly && !(s.stock <= s.reorder_point)) return false;
+    if (hasOnly && !(s.stock > 0)) return false;
     if (q && (s.code + ' ' + s.name + ' ' + s.category).toLowerCase().indexOf(q) < 0) return false;
     return true;
   });
+  var sk = stockSort.key, sd = stockSort.dir;
+  rows = rows.map(function(s, i) { return { s: s, i: i, v: stockSortVal(s, sk) }; }).sort(function(a, b) {
+    var x = a.v, y = b.v, c;
+    if (sk === 'last' || sk === 'category' || sk === 'name') { if (!x !== !y) return x ? -1 : 1; } // 空（入出庫なし・未設定）は常に最後
+    c = typeof x === 'number' ? x - y : String(x).localeCompare(String(y), 'ja');
+    return c * sd || String(a.s.code).localeCompare(String(b.s.code), 'ja') || a.i - b.i;
+  }).map(function(o) { return o.s; });
+  var ssel = $('stock-sort'), sv2 = sk + ':' + sd, has = false; for (var oi = 0; oi < ssel.options.length; oi++) if (ssel.options[oi].value === sv2) has = true;
+  if (!has) { var tmp = ssel.querySelector('option[data-tmp]'); if (!tmp) { tmp = document.createElement('option'); tmp.setAttribute('data-tmp', '1'); ssel.appendChild(tmp); } tmp.value = sv2; tmp.textContent = ({ reorder: '発注点', name: '品名', category: 'カテゴリ', code: '型番' }[sk] || sk) + (sd < 0 ? 'の大きい順（逆順）' : '順'); }
+  ssel.value = sv2;
+  $('stock-table').querySelectorAll('th.sortable').forEach(function(th) { var on = th.getAttribute('data-sort') === sk; th.classList.toggle('sorted', on); th.setAttribute('data-dir', on ? (sd < 0 ? '▼' : '▲') : ''); });
+  $('stock-count').textContent = rows.length + ' 件を表示' + (hasOnly ? '（在庫ありのみ）' : '');
   var tb = $('stock-table').querySelector('tbody');
   tb.innerHTML = rows.length ? rows.map(function(s) {
     var low = s.active && s.stock <= s.reorder_point;
