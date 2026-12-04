@@ -172,7 +172,7 @@ th.sortable.sorted { color: var(--ink, inherit); text-decoration: underline; }
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.04c</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.04d</small></div>
   <div class="user"><select id="font-size" title="文字の大きさ"><option value="">文字：標準</option><option value="l">文字：大</option><option value="xl">文字：特大</option></select><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -908,6 +908,8 @@ var stockSort = { key: 'code', dir: 1 };
 })();
 function stockSortVal(s, k) { return k === 'stock' ? s.stock : k === 'reorder' ? (s.reorder_point || 0) : k === 'last' ? (s.last_tx_date || '') : k === 'name' ? String(s.name || '') : k === 'category' ? String(s.category || '') : String(s.code || ''); }
 // 検索欄にブラウザが勝手に入れたメールアドレス（自動入力）は消す。型番や品名に @ は使わないので、@ を含む値は自動入力とみなす
+function stockResetFilters() { $('stock-q').value = ''; $('stock-cat').value = ''; ['stock-lowonly', 'stock-hasonly', 'stock-inactive'].forEach(function(id) { $(id).checked = false; }); try { localStorage.setItem('inv_stock_view', JSON.stringify({ key: stockSort.key, dir: stockSort.dir, has: false })); } catch (e) {} renderStock(); }
+['mousedown', 'touchstart'].forEach(function(ev) { $('stock-table').addEventListener(ev, function(e) { if (e.target && e.target.id === 'stock-reset') { e.preventDefault(); stockResetFilters(); } }); });
 function dropAutofill(el) { if (el && /@/.test(el.value) && document.activeElement !== el) { el.value = ''; return true; } return false; }
 document.querySelectorAll('input[type="search"]').forEach(function(el) { el.setAttribute('autocomplete', 'off'); });
 [300, 1200, 3000].forEach(function(ms) { setTimeout(function() { var hit = false; document.querySelectorAll('input[type="search"]').forEach(function(el) { if (dropAutofill(el)) hit = true; }); if (hit && state.stock && state.stock.length) { renderStock(); if (typeof renderHistory === 'function') renderHistory(); } }, ms); });
@@ -948,7 +950,7 @@ function renderStock() {
       '<td class="num hide-sm">' + s.reorder_point + '</td><td class="hide-sm">' + fmtDate(s.last_tx_date) + '</td>' +
       '<td><button class="btn sm" data-entry="' + s.id + '">入出庫</button>' + (state.takePhotoMap && state.takePhotoMap[s.id] ? ' <button class="btn sm" data-stph="' + s.id + '" title="棚卸で撮った写真">📷' + state.takePhotoMap[s.id].n + '</button>' : '') + '</td></tr>';
   }).join('') : (state.stock.length ? '<tr><td colspan="7" class="muted">条件に合う製品がありません。検索欄の文字や、「在庫ありのみ」などのチェックを確認してください。 <button class="btn sm" id="stock-reset">条件をすべて外す</button></td></tr>' : '<tr><td colspan="7" class="muted">製品が登録されていません。「製品」タブから追加するか、「取込/出力」から一括登録してください。</td></tr>');
-  var rst = $('stock-reset'); if (rst) rst.addEventListener('click', function() { $('stock-q').value = ''; $('stock-cat').value = ''; ['stock-lowonly', 'stock-hasonly', 'stock-inactive'].forEach(function(id) { $(id).checked = false; }); try { localStorage.setItem('inv_stock_view', JSON.stringify({ key: stockSort.key, dir: stockSort.dir, has: false })); } catch (e) {} renderStock(); });
+
   loadProductThumbs(tb);
   tb.querySelectorAll('tr.clickable').forEach(function(tr) {
     tr.addEventListener('click', function(e) {
