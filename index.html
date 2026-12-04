@@ -169,7 +169,7 @@
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.03a</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.04a</small></div>
   <div class="user"><select id="font-size" title="文字の大きさ"><option value="">文字：標準</option><option value="l">文字：大</option><option value="xl">文字：特大</option></select><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -1617,6 +1617,8 @@ function isHeadProduct(p) { return !!p && String(p.note || '').indexOf(HEAD_TAG)
 function matchTakeForm(form) {
   var byCode = {}, byFull = {};
   state.products.forEach(function(p) { byCode[normLabel(p.code)] = p; if (p.name && p.name !== p.code) byFull[normLabel(p.code + p.name)] = p; });
+  // 表での呼び名が型番とちがう製品：備考の最後に「表の品名: ○○」と書いてあれば、表のその行をこの製品として扱う（例：表の「square SSW-1100」＝ SSW-1100-M）
+  state.products.forEach(function(p) { if (p.active === false) return; var m = /表の品名[:：]\s*([^｜\n]+)/.exec(p.note || ''); if (m && m[1].trim()) byCode[normLabel(m[1].trim())] = p; });
   var nsuf = normLabel(DISPOSAL_SUFFIX), seen = {}; form.skipped = []; form.renames = []; form.heads = [];
   // ① 見出しの行を見つけ、その下の行に「どの見出しの下か」を持たせる（ページが変わっても、同じ仕分区分なら前のページの見出しを引き継ぐ）
   var curHead = '', lastPage = null;
