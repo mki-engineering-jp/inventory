@@ -164,6 +164,15 @@
     .sub-sm b { color: var(--text, #333); font-weight: 600; }
   }
   @media (min-width: 641px) { :root { --nav-h: 0px; } .only-sm { display: none; } }
+.btn.sm { white-space: nowrap; }
+#stock-table td.num { white-space: nowrap; }
+@media (max-width: 640px) {
+  #stock-table { width: 100%; table-layout: auto; }
+  #stock-table td:first-child { white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
+  #stock-table td:last-child { width: 1%; }
+  #stock-table td:last-child .btn.sm { display: flex; width: 100%; margin: 2px 0; }
+  #stock-table .stock-big { font-size: 17px; }
+}
 th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
 th.sortable::after { content: attr(data-dir); margin-left: 4px; font-size: 10px; color: var(--muted); }
 th.sortable.sorted { color: var(--ink, inherit); text-decoration: underline; }
@@ -172,7 +181,7 @@ th.sortable.sorted { color: var(--ink, inherit); text-decoration: underline; }
 <body>
 
 <header>
-  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.04d</small></div>
+  <div class="brand">幹開発 在庫管理<small>社内専用</small><small id="app-ver" style="margin-left:6px;opacity:.6">v2026.12.04e</small></div>
   <div class="user"><select id="font-size" title="文字の大きさ"><option value="">文字：標準</option><option value="l">文字：大</option><option value="xl">文字：特大</option></select><span id="user-email"></span><button id="logout-btn" class="hidden">ログアウト</button></div>
 </header>
 
@@ -232,7 +241,7 @@ th.sortable.sorted { color: var(--ink, inherit); text-decoration: underline; }
       <div class="muted" id="stock-count" style="margin:-4px 0 8px;font-size:12px"></div>
       <div class="tbl-wrap">
         <table id="stock-table">
-          <thead><tr><th class="sortable" data-sort="code">型番</th><th class="sortable" data-sort="name">品名</th><th class="hide-sm sortable" data-sort="category">カテゴリ</th><th class="num sortable" data-sort="stock">在庫</th><th class="num hide-sm sortable" data-sort="reorder">発注点</th><th class="hide-sm sortable" data-sort="last">最終入出庫</th><th></th></tr></thead>
+          <thead><tr><th class="sortable" data-sort="code">型番</th><th class="hide-sm sortable" data-sort="name">品名</th><th class="hide-sm sortable" data-sort="category">カテゴリ</th><th class="num sortable" data-sort="stock">在庫</th><th class="num hide-sm sortable" data-sort="reorder">発注点</th><th class="hide-sm sortable" data-sort="last">最終入出庫</th><th></th></tr></thead>
           <tbody></tbody>
         </table>
       </div>
@@ -944,8 +953,8 @@ function renderStock() {
     var extra = s.kind === 'kit' ? '<div class="muted" style="font-size:11px">出荷可能数（部品から計算）</div>' : (s.kind === 'assembly' && s.buildable != null ? '<div class="muted" style="font-size:11px">部品から組立可: ' + s.buildable + '</div>' : '');
     if (s.contained > 0) extra += '<div class="muted" style="font-size:11px">完成品に内包 +' + s.contained + '（計 ' + (s.stock + s.contained) + '）</div>';
     return '<tr class="clickable' + (low ? ' low' : '') + '" data-id="' + s.id + '">' +
-      '<td><strong>' + esc(s.code) + '</strong>' + (s.kind !== 'item' ? ' <span class="pill kind">' + PKIND_LABEL[s.kind] + '</span>' : '') + (s.active ? '' : ' <span class="pill gray">廃番</span>') + '</td>' +
-      '<td>' + ((productById(s.id) || {}).photo ? '<img class="pthumb" data-pphoto="' + s.id + '" alt="" style="margin-right:6px;float:left">' : '') + esc(s.name) + '</td><td class="hide-sm">' + esc(s.category) + '</td>' +
+      '<td><strong>' + esc(s.code) + '</strong>' + (s.kind !== 'item' ? ' <span class="pill kind">' + PKIND_LABEL[s.kind] + '</span>' : '') + (s.active ? '' : ' <span class="pill gray">廃番</span>') + (s.name && s.name !== s.code ? '<span class="sub-sm only-sm">' + esc(s.name) + '</span>' : '') + '</td>' +
+      '<td class="hide-sm">' + ((productById(s.id) || {}).photo ? '<img class="pthumb" data-pphoto="' + s.id + '" alt="" style="margin-right:6px;float:left">' : '') + esc(s.name) + '</td><td class="hide-sm">' + esc(s.category) + '</td>' +
       '<td class="num"><span class="stock-big">' + s.stock + '</span> <span class="muted">' + esc(s.unit) + '</span>' + (low ? '<span class="low-flag">要発注</span>' : '') + extra + '</td>' +
       '<td class="num hide-sm">' + s.reorder_point + '</td><td class="hide-sm">' + fmtDate(s.last_tx_date) + '</td>' +
       '<td><button class="btn sm" data-entry="' + s.id + '">入出庫</button>' + (state.takePhotoMap && state.takePhotoMap[s.id] ? ' <button class="btn sm" data-stph="' + s.id + '" title="棚卸で撮った写真">📷' + state.takePhotoMap[s.id].n + '</button>' : '') + '</td></tr>';
